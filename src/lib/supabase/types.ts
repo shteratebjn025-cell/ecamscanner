@@ -57,6 +57,9 @@ export interface Database {
           ocr_status: string;
           ocr_text: string;
           corners_json: string | null;
+          original_image_url: string | null;
+          processed_image_url: string | null;
+          enhancement_settings_json: string | null;
           created_at: string;
         };
         Insert: {
@@ -71,6 +74,9 @@ export interface Database {
           ocr_status?: string;
           ocr_text?: string;
           corners_json?: string | null;
+          original_image_url?: string | null;
+          processed_image_url?: string | null;
+          enhancement_settings_json?: string | null;
           created_at?: string;
         };
         Update: {
@@ -81,6 +87,9 @@ export interface Database {
           ocr_status?: string;
           ocr_text?: string;
           corners_json?: string | null;
+          original_image_url?: string | null;
+          processed_image_url?: string | null;
+          enhancement_settings_json?: string | null;
         };
       };
     };

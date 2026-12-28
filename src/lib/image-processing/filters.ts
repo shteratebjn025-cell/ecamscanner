@@ -78,6 +78,7 @@ async function applyPreset(
 
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
         const { naturalWidth: w, naturalHeight: h } = img;
@@ -591,6 +592,7 @@ function mkImageData(data: Uint8ClampedArray, w: number, h: number): ImageData {
 function resizeForProcessing(dataUrl: string, maxDim: number): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
       const { naturalWidth: w, naturalHeight: h } = img;
       const scale = Math.min(1, maxDim / Math.max(w, h));

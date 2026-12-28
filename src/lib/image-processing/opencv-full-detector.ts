@@ -23,6 +23,7 @@
 
 import type { Point, DetectionResult, DetectionCandidate } from '@/types';
 import { DETECTION_MAX_DIM } from '@/constants';
+import { positionAdjustment } from '@/lib/realtime-scanner/quadrilateral-validator';
 
 // ─── OpenCV.js loader (main thread) ──────────────────────────────────────────
 
@@ -369,11 +370,11 @@ function computeConfidence(
   ar: number,
   maxCos: number,
 ): number {
-  const areaScore  = Math.min(1, areaRatio / 0.42) * 0.34;
-  const edgeScore  = support * 0.40;
-  const angleScore = Math.max(0, 1 - maxCos / 0.65) * 0.14;
+  const areaScore  = Math.min(1, areaRatio / 0.30) * 0.42;
+  const edgeScore  = support * 0.34;
+  const angleScore = Math.max(0, 1 - maxCos / 0.50) * 0.16;
   const arTargets  = [0.707, 1.414, 0.773, 1.294, 0.63, 1.586, 1.0, 0.5, 2.0];
-  const arScore    = Math.max(...arTargets.map(t => Math.max(0, 1 - Math.abs(ar - t) / 1.1))) * 0.12;
+  const arScore    = Math.max(...arTargets.map(t => Math.max(0, 1 - Math.abs(ar - t) / 1.1))) * 0.08;
   return Math.min(1, areaScore + edgeScore + angleScore + arScore);
 }
 
@@ -391,7 +392,7 @@ function areQuadsSimilar(
 // ─── Main detection ───────────────────────────────────────────────────────────
 
 const EPSILON_FACTORS = [0.02, 0.03, 0.04, 0.015];
-const MAX_COS_ANGLE   = 0.64; // ~50°..130° interior angles
+const MAX_COS_ANGLE   = 0.50; // 60°..120° interior angles
 
 /**
  * Detect document corners in a full-resolution image using OpenCV.js.
@@ -430,7 +431,7 @@ function collectCandidatesFromMap(
   outCandidates: DetectionCandidate[],
 ): void {
   const frameArea = W * H;
-  const minArea   = frameArea * 0.05;
+  const minArea   = frameArea * 0.03;
   const margin    = Math.min(W, H) * 0.015;
   const dedupDist = Math.hypot(W * sx, H * sy) * 0.03;
 
@@ -438,7 +439,7 @@ function collectCandidatesFromMap(
   const hierarchy = new cv.Mat();
 
   try {
-    cv.findContours(closedMat, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+    cv.findContours(closedMat, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
     for (let i = 0; i < contours.size(); i++) {
       const contour = contours.get(i);
@@ -538,18 +539,21 @@ function collectCandidatesFromMap(
         const avgW = (topW + bottomW) / 2;
         const avgH = (leftH + rightH) / 2;
         const ar   = avgW / avgH;
-        if (ar < 0.25 || ar > 4.0) continue;
+        if (ar < 1 / 3.2 || ar > 3.2) continue;
 
         const maxCos = maxInteriorAngleCosine(corners);
         if (maxCos > MAX_COS_ANGLE) continue;
 
         const areaRatio = quadArea(corners) / frameArea;
-        if (areaRatio < 0.05 || areaRatio > 0.88) continue;
+        if (areaRatio < 0.03 || areaRatio > 0.88) continue;
 
         const { overall: support, minSide } = edgeSupportFromMat(supportMat, corners);
         if (minSide < 0.25) continue;
 
-        const confidence = computeConfidence(areaRatio, support, ar, maxCos);
+        const confidence = Math.max(0, Math.min(
+          1,
+          computeConfidence(areaRatio, support, ar, maxCos) + positionAdjustment(corners, W, H),
+        ));
         if (confidence <= 0.12) continue;
 
         const scaledCorners: [Point, Point, Point, Point] = [
@@ -632,7 +636,7 @@ function runOpenCVDetection(img: HTMLImageElement): DetectionResult {
     }
 
     const blurredGray = track(new cv.Mat());
-    cv.GaussianBlur(claheGray, blurredGray, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(claheGray, blurredGray, new cv.Size(9, 9), 0);
 
     const grayThresh = computeAdaptiveCannyThresholds(blurredGray, 0.33);
     const edgesGrayAdapt = track(new cv.Mat());
@@ -653,7 +657,7 @@ function runOpenCVDetection(img: HTMLImageElement): DetectionResult {
     const satChannel = track(hsvChannels.get(1));
 
     const blurredSat = track(new cv.Mat());
-    cv.GaussianBlur(satChannel, blurredSat, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(satChannel, blurredSat, new cv.Size(7, 7), 0);
     const satThresh = computeAdaptiveCannyThresholds(blurredSat, 0.33);
     const edgesSat  = track(new cv.Mat());
     cv.Canny(blurredSat, edgesSat, satThresh.low, satThresh.high);
@@ -665,7 +669,7 @@ function runOpenCVDetection(img: HTMLImageElement): DetectionResult {
     const bChannel = track(labChannels.get(2));
 
     const blurredLabB = track(new cv.Mat());
-    cv.GaussianBlur(bChannel, blurredLabB, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(bChannel, blurredLabB, new cv.Size(7, 7), 0);
     const labBThresh = computeAdaptiveCannyThresholds(blurredLabB, 0.33);
     const edgesLabB  = track(new cv.Mat());
     cv.Canny(blurredLabB, edgesLabB, labBThresh.low, labBThresh.high);

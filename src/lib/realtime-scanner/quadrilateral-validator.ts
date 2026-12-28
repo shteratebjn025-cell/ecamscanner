@@ -14,8 +14,8 @@ import type { CropRegion, Point } from '@/types';
 
 /** Minimum quad area as a fraction of the frame. Small receipts must pass. */
 export const MIN_QUAD_AREA_RATIO = 0.03;
-/** Maximum |cos| of any interior angle (0.72 ≈ 44°..136°); crumpled paper is not a perfect rectangle. */
-export const MAX_QUAD_ANGLE_COS = 0.72;
+/** Maximum |cos| of any interior angle (0.50 = 60°..120°); crumpled paper is not a perfect rectangle. */
+export const MAX_QUAD_ANGLE_COS = 0.50;
 
 // ─── Cross product sign ───────────────────────────────────────────────────────
 
@@ -84,9 +84,9 @@ export function validateQuadrilateral(
   const avgW    = (topW + bottomW) / 2;
   const avgH    = (leftH + rightH) / 2;
   const ar = avgW / avgH;
-  if (ar < 0.18 || ar > 5.2) return false;
+  if (ar < 1 / 3.2 || ar > 3.2) return false;
 
-  // 7. Interior angles must be reasonably close to 90° (within ~44°..136°)
+  // 7. Interior angles must be reasonably close to 90° (within 60°..120°)
   if (maxInteriorAngleCosine(pts) > MAX_QUAD_ANGLE_COS) return false;
 
   // 8. No corner is glued to the frame boundary (not the camera viewport edge itself)

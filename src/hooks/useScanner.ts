@@ -1,12 +1,11 @@
 'use client';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import type { ScannedPage, CropRegion, FilterId, AppStep, EnhancementSettings } from '@/types';
 import { defaultEnhancementSettings, normalizeFilterId } from '@/types';
 import { detectEdges, detectEdgesFull, defaultCropRegion } from '@/lib/image-processing/edge-detection';
 import { detectDocumentOpenCV } from '@/lib/image-processing/opencv-full-detector';
-import { perspectiveCrop } from '@/lib/image-processing/crop';
-import { applyFilter } from '@/lib/image-processing/filters';
+import { renderPageFromOriginal } from '@/lib/image-processing/page-renderer';
 import { saveDocumentEverywhere } from '@/lib/storage/documents';
 import { generateDocumentName } from '@/lib/utils/date';
 import { SUPPORTED_IMAGE_TYPES, MAX_FILE_SIZE_BYTES, MAX_PAGES } from '@/constants';
@@ -20,6 +19,9 @@ export interface ScannerState {
   pendingPage: ScannedPage | null;
   editingIndex: number | null;
   documentName: string;
+  /** Stable IndexedDB/Supabase record ID; retained when reopening a document. */
+  documentId: string;
+  documentCreatedAt: number;
   processing: boolean;
   processingLabel: string;
   error: string | null;
@@ -34,6 +36,8 @@ function makeInitialState(): ScannerState {
     pendingPage: null,
     editingIndex: null,
     documentName: 'Scan_Document',
+    documentId: uuidv4(),
+    documentCreatedAt: Date.now(),
     processing: false,
     processingLabel: 'Memproses gambar...',
     error: null,
@@ -45,6 +49,34 @@ export function useScanner() {
     ...makeInitialState(),
     documentName: typeof window !== 'undefined' ? generateDocumentName() : 'Scan_Document',
   }));
+
+  // Serialise writes so a slower IndexedDB transaction cannot overwrite a newer edit.
+  const persistenceQueueRef = useRef<Promise<void>>(Promise.resolve());
+  // Avoid creating an empty record on a fresh scanner, but retain a deliberate
+  // “last page deleted” edit for an already persisted document.
+  const hasPageHistoryRef = useRef(false);
+
+  // Every page mutation is persisted after React commits it. The raw master and
+  // processed derivative are both retained in the page record for re-cropping.
+  useEffect(() => {
+    if (state.pages.length > 0) hasPageHistoryRef.current = true;
+    if (!hasPageHistoryRef.current) return;
+    const doc = {
+      id:        state.documentId,
+      name:      state.documentName,
+      createdAt: state.documentCreatedAt,
+      updatedAt: Date.now(),
+      pageCount: state.pages.length,
+      thumbnail: state.pages[0]?.processedDataUrl ?? '',
+      pages:     state.pages,
+    };
+    persistenceQueueRef.current = persistenceQueueRef.current
+      .catch(() => undefined)
+      .then(() => saveDocumentEverywhere(doc));
+    persistenceQueueRef.current.catch(() => {
+      setState(prev => ({ ...prev, error: 'Gagal menyimpan perubahan dokumen.' }));
+    });
+  }, [state.documentCreatedAt, state.documentId, state.documentName, state.pages]);
 
   const setStep = useCallback((step: AppStep) => {
     setState((s) => ({ ...s, step }));
@@ -58,11 +90,13 @@ export function useScanner() {
     setState((s) => ({ ...s, error: null }));
   }, []);
 
-  const loadPages = useCallback((pages: ScannedPage[], name: string) => {
+  const loadPages = useCallback((pages: ScannedPage[], name: string, documentId?: string, createdAt?: number) => {
     setState((s) => ({
       ...s,
       pages: pages.map(p => ({ ...p, filter: normalizeFilterId(p.filter) })),
       documentName: name,
+      documentId: documentId ?? s.documentId,
+      documentCreatedAt: createdAt ?? s.documentCreatedAt,
       step: 'pages',
       pendingPage: null,
       editingIndex: null,
@@ -236,53 +270,37 @@ export function useScanner() {
     pageIndices: number[],
   ) => {
     setState((s) => ({ ...s, processing: true, processingLabel: 'Menerapkan filter...' }));
-    setState((s) => {
-      const pages = s.pages;
-      const toProcess = pageIndices.filter(i => i >= 0 && i < pages.length);
-
-      Promise.all(
-        toProcess.map(async (idx) => {
-          const page = pages[idx];
-          const rotatedOriginal = page.rotation === 0
-            ? page.originalDataUrl
-            : (await import('@/lib/image-processing/crop').then(m => m.rotateImage(page.originalDataUrl, page.rotation)));
-          const processed = await applyFilter(rotatedOriginal, filter, settings);
-          return { idx, processed, filter, settings };
-        })
-      ).then(results => {
-        setState(prev => {
-          const newPages = [...prev.pages];
-          for (const { idx, processed, filter: f, settings: es } of results) {
-            newPages[idx] = { ...newPages[idx], filter: f, enhancementSettings: es, processedDataUrl: processed };
-          }
-          return { ...prev, pages: newPages, processing: false };
-        });
-      }).catch(() => {
-        setState(prev => ({ ...prev, processing: false, error: 'Batch apply gagal.' }));
-      });
-
-      return s;
-    });
-  }, []);
-
+    try {
+      const snapshot = state.pages;
+      const selected = new Set(pageIndices.filter(i => i >= 0 && i < snapshot.length));
+      const rendered = await Promise.all(snapshot.map(async (page, idx) => {
+        if (!selected.has(idx)) return page;
+        const next = { ...page, filter, enhancementSettings: settings };
+        return { ...next, ...(await renderPageFromOriginal(next)) };
+      }));
+      setState(prev => ({ ...prev, pages: rendered, processing: false }));
+    } catch {
+      setState(prev => ({ ...prev, processing: false, error: 'Batch apply gagal.' }));
+    }
+  }, [state.pages]);
   const handleSaveDocument = useCallback(async (name: string): Promise<boolean> => {
     return new Promise((resolve) => {
       setState((s) => {
         const pages = s.pages;
         if (pages.length === 0) { resolve(false); return { ...s }; }
         saveDocumentEverywhere({
-          id:        uuidv4(),
+          id:        s.documentId,
           name,
-          createdAt: Date.now(),
+          createdAt: s.documentCreatedAt,
           updatedAt: Date.now(),
           pageCount: pages.length,
           thumbnail: pages[0].processedDataUrl,
           pages,
         }).then(() => {
-          setState((prev) => ({ ...prev, documentName: name }));
+          setState((prev) => ({ ...prev, documentName: name, processing: false }));
           resolve(true);
         }).catch(() => {
-          setState((prev) => ({ ...prev, error: 'Gagal menyimpan dokumen.' }));
+          setState((prev) => ({ ...prev, processing: false, error: 'Gagal menyimpan dokumen.' }));
           resolve(false);
         });
         return { ...s, processing: true, processingLabel: 'Menyimpan dokumen...' };
@@ -372,6 +390,7 @@ export function useScanner() {
   }, [handleImageAcquired, setError]);
 
   const reset = useCallback(() => {
+    hasPageHistoryRef.current = false;
     setState({
       ...makeInitialState(),
       documentName: generateDocumentName(),
@@ -422,46 +441,30 @@ async function processCrop(imageDataUrl: string, crop: CropRegion): Promise<Scan
     img.onerror = () => rej(new Error('Image load failed'));
     img.src = imageDataUrl;
   });
-
   const { naturalWidth: imgW, naturalHeight: imgH } = img;
-  const tl = crop.topLeft, tr = crop.topRight, br = crop.bottomRight, bl = crop.bottomLeft;
-
-  const w = Math.max(100, Math.round(Math.max(
-    Math.hypot(tr.x-tl.x, tr.y-tl.y),
-    Math.hypot(br.x-bl.x, br.y-bl.y),
-  )));
-  const h = Math.max(100, Math.round(Math.max(
-    Math.hypot(bl.x-tl.x, bl.y-tl.y),
-    Math.hypot(br.x-tr.x, br.y-tr.y),
-  )));
-
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   const safeCrop: CropRegion = {
-    topLeft:     { x: clamp(tl.x, 0, imgW), y: clamp(tl.y, 0, imgH) },
-    topRight:    { x: clamp(tr.x, 0, imgW), y: clamp(tr.y, 0, imgH) },
-    bottomRight: { x: clamp(br.x, 0, imgW), y: clamp(br.y, 0, imgH) },
-    bottomLeft:  { x: clamp(bl.x, 0, imgW), y: clamp(bl.y, 0, imgH) },
+    topLeft:     { x: clamp(crop.topLeft.x, 0, imgW), y: clamp(crop.topLeft.y, 0, imgH) },
+    topRight:    { x: clamp(crop.topRight.x, 0, imgW), y: clamp(crop.topRight.y, 0, imgH) },
+    bottomRight: { x: clamp(crop.bottomRight.x, 0, imgW), y: clamp(crop.bottomRight.y, 0, imgH) },
+    bottomLeft:  { x: clamp(crop.bottomLeft.x, 0, imgW), y: clamp(crop.bottomLeft.y, 0, imgH) },
   };
-
-  const cropped   = await perspectiveCrop(imageDataUrl, safeCrop, w, h, 'export');
-  const processed = await applyFilter(cropped, 'auto');
-  const defaults  = defaultEnhancementSettings();
-
-  return {
-    id:               uuidv4(),
-    originalDataUrl:  cropped,
-    processedDataUrl: processed,
-    cropRegion:       safeCrop,
-    filter:           'auto',
-    enhancementSettings: defaults,
-    rotation:         0,
-    width:            w,
-    height:           h,
-    ocrStatus:        'not-started',
-    ocrText:          '',
+  const page: ScannedPage = {
+    id:                  uuidv4(),
+    // Keep the camera/gallery source immutable. safeCrop coordinates refer here.
+    originalDataUrl:     imageDataUrl,
+    processedDataUrl:    '',
+    cropRegion:          safeCrop,
+    filter:              'auto',
+    enhancementSettings: defaultEnhancementSettings(),
+    rotation:            0,
+    width:               0,
+    height:              0,
+    ocrStatus:           'not-started',
+    ocrText:             '',
   };
+  return { ...page, ...(await renderPageFromOriginal(page)) };
 }
-
 /** Process multi-file upload images: auto-detect + auto-crop + default filter */
 async function processMultiFileImage(imageDataUrl: string): Promise<ScannedPage> {
   const img = new Image();

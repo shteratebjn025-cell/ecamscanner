@@ -399,12 +399,12 @@ function computeConfidence(
   ar: number,
   maxCos: number,
 ): number {
-  // sqrt keeps small receipts (3–8% of frame) competitive with large pages
-  const areaScore  = Math.min(1, Math.sqrt(areaRatio / 0.30)) * 0.30;
-  const edgeScore  = support * 0.40;
-  const angleScore = Math.max(0, 1 - maxCos / 0.64) * 0.15;
+  // Larger, centred document boundaries must outrank internal receipt text blocks
+  const areaScore  = Math.min(1, areaRatio / 0.30) * 0.42;
+  const edgeScore  = support * 0.34;
+  const angleScore = Math.max(0, 1 - maxCos / 0.50) * 0.16;
   const arTargets  = [0.707, 1.414, 0.773, 1.294, 0.60, 1.586, 1.0, 0.42, 0.30, 2.2];
-  const arScore    = Math.max(...arTargets.map(t => Math.max(0, 1 - Math.abs(ar - t) / 1.1))) * 0.11;
+  const arScore    = Math.max(...arTargets.map(t => Math.max(0, 1 - Math.abs(ar - t) / 1.1))) * 0.08;
   return Math.min(1, areaScore + edgeScore + angleScore + arScore);
 }
 
@@ -567,7 +567,7 @@ function validateAndScoreQuadPoints(
   const avgW = (topW + bottomW) / 2;
   const avgH = (leftH + rightH) / 2;
   const ar   = avgW / avgH;
-  if (ar < 0.15 || ar > 6.0) return null;
+  if (ar < 1 / 3.2 || ar > 3.2) return null;
 
   const maxCos = maxInteriorAngleCosine(corners);
   if (maxCos > MAX_COS_ANGLE) return null;
@@ -600,7 +600,7 @@ function extractBestQuadFromBinaryMap(
   let best: QuadCandidate | null = null;
 
   try {
-    cv.findContours(closedMat, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+    cv.findContours(closedMat, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
     // First pass: contour areas only, so we can keep the largest N.
     const ranked: Array<{ idx: number; area: number }> = [];
@@ -915,10 +915,10 @@ function extractBestQuadFromHoughLines(
           if (widthRatio > 2.5 || heightRatio > 2.5) continue;
 
           const ar = ((topW + bottomW) / 2) / ((leftH + rightH) / 2);
-          if (ar < 0.15 || ar > 6.0) continue;
+          if (ar < 1 / 3.2 || ar > 3.2) continue;
 
           const maxCos = maxInteriorAngleCosine(corners);
-          if (maxCos > 0.62) continue;
+          if (maxCos > MAX_COS_ANGLE) continue;
 
           const areaRatio = quadArea(corners) / frameArea;
           if (areaRatio < MIN_QUAD_AREA_RATIO || areaRatio > 0.86) continue;
@@ -980,9 +980,9 @@ function extractBestQuadFromHoughLines(
           if (stdV > 34) continue;
 
           const homoScore  = Math.max(0, Math.min(1, (1 - outlierRatio * 4.5) * (1 - Math.max(0, stdV - 8) / 28)));
-          const angleScore = Math.max(0, 1 - maxCos / 0.62);
+          const angleScore = Math.max(0, 1 - maxCos / MAX_COS_ANGLE);
           const stepScore  = Math.min(1, avgStep / 35);
-          const areaScore  = Math.min(1, Math.sqrt(areaRatio / 0.25));
+          const areaScore  = Math.min(1, areaRatio / 0.28);
 
           const score =
             avgCov * 0.30 +
@@ -1079,8 +1079,10 @@ export function detectWithOpenCV(
     const textFree   = track(new cv.Mat());
     cv.morphologyEx(gray, textFree, cv.MORPH_CLOSE, kernelText);
 
+    // A 9×9 blur intentionally melts receipt text, ruled lines and keyboard keys.
+    // The document boundary is much larger and survives for Canny/contour extraction.
     const blurredTextFree = track(new cv.Mat());
-    cv.GaussianBlur(textFree, blurredTextFree, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(textFree, blurredTextFree, new cv.Size(9, 9), 0);
 
     // Low fixed thresholds catch white-on-silver borders; adaptive ones cover normal scenes.
     const edgesTextFreeLow   = track(new cv.Mat());
@@ -1103,7 +1105,7 @@ export function detectWithOpenCV(
     applyClahe(textFree, claheGray);
 
     const blurredClahe = track(new cv.Mat());
-    cv.GaussianBlur(claheGray, blurredClahe, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(claheGray, blurredClahe, new cv.Size(7, 7), 0);
     const claheThresh = computeAdaptiveCannyThresholds(blurredClahe, 0.33);
     const edgesClahe  = track(new cv.Mat());
     cv.Canny(blurredClahe, edgesClahe, claheThresh.low, claheThresh.high);
@@ -1119,7 +1121,7 @@ export function detectWithOpenCV(
     const satChannel = track(hsvChannels.get(1));
 
     const blurredSat = track(new cv.Mat());
-    cv.GaussianBlur(satChannel, blurredSat, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(satChannel, blurredSat, new cv.Size(7, 7), 0);
     const satThresh = computeAdaptiveCannyThresholds(blurredSat, 0.33);
     const edgesSat  = track(new cv.Mat());
     cv.Canny(blurredSat, edgesSat, satThresh.low, satThresh.high);
@@ -1133,14 +1135,14 @@ export function detectWithOpenCV(
     const claheL       = track(new cv.Mat());
     const blurredLabL  = track(new cv.Mat());
     applyClahe(lChannel, claheL);
-    cv.GaussianBlur(claheL, blurredLabL, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(claheL, blurredLabL, new cv.Size(7, 7), 0);
     const labLThresh = computeAdaptiveCannyThresholds(blurredLabL, 0.33);
     const edgesLabL  = track(new cv.Mat());
     cv.Canny(blurredLabL, edgesLabL, labLThresh.low, labLThresh.high);
 
     const bChannel    = track(labChannels.get(2));
     const blurredLabB = track(new cv.Mat());
-    cv.GaussianBlur(bChannel, blurredLabB, new cv.Size(5, 5), 0);
+    cv.GaussianBlur(bChannel, blurredLabB, new cv.Size(7, 7), 0);
     const labBThresh = computeAdaptiveCannyThresholds(blurredLabB, 0.33);
     const edgesLabB  = track(new cv.Mat());
     cv.Canny(blurredLabB, edgesLabB, labBThresh.low, labBThresh.high);

@@ -69,7 +69,7 @@ export default function ScannerApp() {
   }
 
   function handleOpenDoc(doc: DocumentRecord) {
-    loadPages(doc.pages, doc.name);
+    loadPages(doc.pages, doc.name, doc.id, doc.createdAt);
     setCurrentDocId(doc.id);
     setReopenDoc(null);
     setShowExport(true);

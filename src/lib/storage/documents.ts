@@ -20,6 +20,7 @@ import {
   uploadPageImage,
   uploadThumbnail,
   resolveSignedUrlsMap,
+  extractStorageObjectPath,
 } from './storage-upload';
 
 export function isSupabaseConfigured(): boolean {
@@ -42,10 +43,19 @@ function getLegacySession(): string {
 
 /**
  * Save to IndexedDB (always, works 100% offline).
- * Cloud sync only happens if explicitly requested via saveDocumentToCloud().
+ * Save locally first, then mirror the complete editable page representation to
+ * Supabase when cloud configuration and network are available. A cloud failure
+ * never discards the already committed offline copy.
  */
 export async function saveDocumentEverywhere(doc: DocumentRecord): Promise<void> {
   await localDb.saveDocument(doc);
+  if (isSupabaseConfigured() && (typeof navigator === 'undefined' || navigator.onLine)) {
+    try {
+      await syncToSupabase(doc);
+    } catch (err) {
+      console.warn('[Supabase] Sinkronisasi dokumen gagal; salinan lokal tetap aman.', err);
+    }
+  }
 }
 
 /**
@@ -120,24 +130,36 @@ async function syncToSupabase(doc: DocumentRecord): Promise<void> {
 
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
-    let imagePathOrData = page.processedDataUrl;
+    let originalPathOrData = page.originalDataUrl;
+    let processedPathOrData = page.processedDataUrl;
 
+    if (page.originalDataUrl.startsWith('data:')) {
+      originalPathOrData = await uploadPageImage(doc.id, page.id, page.originalDataUrl, 'original');
+    } else {
+      originalPathOrData = extractStorageObjectPath(page.originalDataUrl) ?? page.originalDataUrl;
+    }
     if (page.processedDataUrl.startsWith('data:')) {
-      const uploadedPath = await uploadPageImage(doc.id, page.id, page.processedDataUrl);
-      imagePathOrData = uploadedPath;
+      processedPathOrData = await uploadPageImage(doc.id, page.id, page.processedDataUrl, 'processed');
+    } else {
+      processedPathOrData = extractStorageObjectPath(page.processedDataUrl) ?? page.processedDataUrl;
     }
 
     const { error: pageErr } = await sb.from('document_pages').upsert({
-      id:          page.id,
-      document_id: doc.id,
-      page_index:  i,
-      image_url:   imagePathOrData,
-      filter:      page.filter,
-      rotation:    page.rotation,
-      width:       page.width,
-      height:      page.height,
-      ocr_status:  page.ocrStatus ?? 'not-started',
-      ocr_text:    page.ocrText   ?? '',
+      id:                        page.id,
+      document_id:               doc.id,
+      page_index:                i,
+      // Keep image_url for existing clients. It is the rendered/cropped derivative.
+      image_url:                 processedPathOrData,
+      original_image_url:        originalPathOrData,
+      processed_image_url:       processedPathOrData,
+      corners_json:              page.cropRegion ? JSON.stringify(page.cropRegion) : null,
+      enhancement_settings_json: JSON.stringify(page.enhancementSettings),
+      filter:                    page.filter,
+      rotation:                  page.rotation,
+      width:                     page.width,
+      height:                    page.height,
+      ocr_status:                page.ocrStatus ?? 'not-started',
+      ocr_text:                  page.ocrText   ?? '',
     });
     if (pageErr) throw pageErr;
   }
@@ -165,7 +187,7 @@ async function fetchFromSupabase(): Promise<DocumentRecord[]> {
   for (const d of rows) {
     rawPaths.push(d.thumbnail_url);
     for (const p of (d.document_pages ?? []) as any[]) {
-      rawPaths.push(p.image_url);
+      rawPaths.push(p.original_image_url, p.processed_image_url, p.image_url);
     }
   }
 
@@ -186,16 +208,23 @@ async function fetchFromSupabase(): Promise<DocumentRecord[]> {
       pages: ((d.document_pages ?? []) as any[])
         .sort((a: any, b: any) => a.page_index - b.page_index)
         .map((p: any): ScannedPage => {
-          const signedImg = p.image_url
-            ? (signedMap.get(p.image_url) ?? '')
-            : '';
+          const originalPath = p.original_image_url ?? p.image_url;
+          const processedPath = p.processed_image_url ?? p.image_url;
+          const originalDataUrl = originalPath ? (signedMap.get(originalPath) ?? '') : '';
+          const processedDataUrl = processedPath ? (signedMap.get(processedPath) ?? originalDataUrl) : originalDataUrl;
+          let cropRegion = null;
+          let enhancementSettings = defaultEnhancementSettings();
+          try { cropRegion = p.corners_json ? JSON.parse(p.corners_json) : null; } catch { /* legacy row */ }
+          try { enhancementSettings = p.enhancement_settings_json
+            ? { ...enhancementSettings, ...JSON.parse(p.enhancement_settings_json) }
+            : enhancementSettings; } catch { /* legacy row */ }
           return {
             id:                  p.id,
-            originalDataUrl:     signedImg,
-            processedDataUrl:    signedImg,
-            cropRegion:          null,
+            originalDataUrl,
+            processedDataUrl,
+            cropRegion,
             filter:              normalizeFilterId(p.filter ?? 'auto'),
-            enhancementSettings: defaultEnhancementSettings(),
+            enhancementSettings,
             rotation:            (p.rotation ?? 0) as 0 | 90 | 180 | 270,
             width:               p.width  ?? 0,
             height:              p.height ?? 0,

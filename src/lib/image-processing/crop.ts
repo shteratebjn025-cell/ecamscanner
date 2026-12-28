@@ -40,6 +40,7 @@ export function resizeImage(
 
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
       const { naturalWidth: w, naturalHeight: h } = img;
       const scale = Math.min(1, maxDim / Math.max(w, h));
@@ -122,6 +123,7 @@ export async function perspectiveCrop(
 export function rotateImage(imageDataUrl: string, degrees: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
       const rad  = (degrees * Math.PI) / 180;
       const swap = degrees === 90 || degrees === 270;
@@ -148,6 +150,7 @@ export function simpleCrop(
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
       const canvas = document.createElement('canvas');
       canvas.width  = width;

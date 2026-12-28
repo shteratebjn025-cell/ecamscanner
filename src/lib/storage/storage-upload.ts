@@ -56,13 +56,14 @@ export async function uploadPageImage(
   documentId: string,
   pageId: string,
   dataUrl: string,
+  variant: 'original' | 'processed' = 'processed',
 ): Promise<string> {
   const { getSupabaseClient, ensureSupabaseUser } = await import('@/lib/supabase/client');
   const user     = await ensureSupabaseUser();
   const supabase = getSupabaseClient();
 
   const blob = dataUrlToBlob(dataUrl);
-  const path = `${user.id}/pages/${documentId}/${pageId}.jpg`;
+  const path = `${user.id}/pages/${documentId}/${pageId}-${variant}.jpg`;
 
   const { error } = await supabase.storage
     .from(DOCUMENTS_BUCKET)

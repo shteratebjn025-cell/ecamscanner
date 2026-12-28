@@ -1,13 +1,12 @@
 'use client';
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import {
   RotateCcw, RotateCw, Crop, Check, ChevronLeft,
   SlidersHorizontal, Layers, Eye, EyeOff,
 } from 'lucide-react';
 import type { FilterId, ScannedPage, CropRegion, EnhancementSettings } from '@/types';
 import { defaultEnhancementSettings } from '@/types';
-import { applyFilter } from '@/lib/image-processing/filters';
-import { rotateImage, perspectiveCrop } from '@/lib/image-processing/crop';
+import { renderPageFromOriginal } from '@/lib/image-processing/page-renderer';
 import Button from '@/components/ui/Button';
 import FilterSelector from './FilterSelector';
 import CropEditor from './CropEditor';
@@ -43,59 +42,66 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
   const [current, setCurrent]         = useState<ScannedPage>(() => ({ ...page }));
   const [view, setView]               = useState<EditorView>('main');
   const [processing, setProcessing]   = useState(false);
+  const [renderQueued, setRenderQueued] = useState(false);
   const [showFilterBar, setShowFilterBar] = useState(true);
   const [showBefore, setShowBefore]   = useState(false);
   const applyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const renderRevision = useRef(0);
 
-  // Debounced processing for sliders
-  const scheduleApply = useCallback((updated: ScannedPage) => {
+  const cancelScheduledRender = useCallback(() => {
     if (applyTimer.current) clearTimeout(applyTimer.current);
-    applyTimer.current = setTimeout(async () => {
-      setProcessing(true);
-      try {
-        const rotatedOriginal = updated.rotation === 0
-          ? updated.originalDataUrl
-          : await rotateImage(updated.originalDataUrl, updated.rotation);
-        const processed = await applyFilter(rotatedOriginal, updated.filter, updated.enhancementSettings);
-        setCurrent(prev => ({ ...prev, processedDataUrl: processed }));
-      } finally {
-        setProcessing(false);
-      }
-    }, 300);
+    applyTimer.current = null;
+    setRenderQueued(false);
   }, []);
 
-  const applyRotation = useCallback(async (direction: 'left' | 'right') => {
+  const renderPage = useCallback(async (updated: ScannedPage) => {
+    const revision = ++renderRevision.current;
     setProcessing(true);
     try {
-      const addDeg   = direction === 'right' ? 90 : 270;
-      const newAngle = ((current.rotation + addDeg) % 360) as 0 | 90 | 180 | 270;
-      const rotated  = newAngle === 0
-        ? current.originalDataUrl
-        : await rotateImage(current.originalDataUrl, newAngle);
-      const filtered = await applyFilter(rotated, current.filter, current.enhancementSettings);
-      setCurrent(prev => ({
-        ...prev,
-        processedDataUrl: filtered,
-        rotation: newAngle,
-      }));
+      const rendered = await renderPageFromOriginal(updated);
+      if (revision === renderRevision.current) {
+        setCurrent(prev => ({ ...prev, ...rendered }));
+      }
     } finally {
-      setProcessing(false);
+      if (revision === renderRevision.current) setProcessing(false);
     }
-  }, [current]);
+  }, []);
+
+  useEffect(() => () => {
+    if (applyTimer.current) clearTimeout(applyTimer.current);
+    renderRevision.current++;
+  }, []);
+
+  // Debounce sliders, but mark the render pending immediately so Save cannot
+  // commit settings with an old thumbnail.
+  const scheduleApply = useCallback((updated: ScannedPage) => {
+    if (applyTimer.current) clearTimeout(applyTimer.current);
+    setRenderQueued(true);
+    applyTimer.current = setTimeout(async () => {
+      applyTimer.current = null;
+      setRenderQueued(false);
+      await renderPage(updated);
+    }, 300);
+  }, [renderPage]);
+
+  const applyRotation = useCallback(async (direction: 'left' | 'right') => {
+    cancelScheduledRender();
+    const addDeg = direction === 'right' ? 90 : 270;
+    const updated = {
+      ...current,
+      rotation: ((current.rotation + addDeg) % 360) as 0 | 90 | 180 | 270,
+    };
+    setCurrent(updated);
+    await renderPage(updated);
+  }, [cancelScheduledRender, current, renderPage]);
 
   const handleFilterChange = useCallback(async (filter: FilterId) => {
     if (filter === current.filter) return;
-    setProcessing(true);
-    try {
-      const rotatedOriginal = current.rotation === 0
-        ? current.originalDataUrl
-        : await rotateImage(current.originalDataUrl, current.rotation);
-      const newDataUrl = await applyFilter(rotatedOriginal, filter, current.enhancementSettings);
-      setCurrent(prev => ({ ...prev, filter, processedDataUrl: newDataUrl }));
-    } finally {
-      setProcessing(false);
-    }
-  }, [current]);
+    cancelScheduledRender();
+    const updated = { ...current, filter };
+    setCurrent(updated);
+    await renderPage(updated);
+  }, [cancelScheduledRender, current, renderPage]);
 
   const handleSliderChange = useCallback((
     key: keyof EnhancementSettings,
@@ -120,50 +126,20 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
   }, [current, scheduleApply]);
 
   const handleResetEnhancement = useCallback(async () => {
-    const defaults = defaultEnhancementSettings();
-    setProcessing(true);
-    try {
-      const rotatedOriginal = current.rotation === 0
-        ? current.originalDataUrl
-        : await rotateImage(current.originalDataUrl, current.rotation);
-      const processed = await applyFilter(rotatedOriginal, current.filter, defaults);
-      setCurrent(prev => ({
-        ...prev,
-        enhancementSettings: defaults,
-        processedDataUrl: processed,
-      }));
-    } finally {
-      setProcessing(false);
-    }
-  }, [current]);
+    cancelScheduledRender();
+    const updated = { ...current, enhancementSettings: defaultEnhancementSettings() };
+    setCurrent(updated);
+    await renderPage(updated);
+  }, [cancelScheduledRender, current, renderPage]);
 
   async function handleCropConfirm(cropRegion: CropRegion) {
-    setProcessing(true);
+    cancelScheduledRender();
     setView('main');
-    try {
-      const tl = cropRegion.topLeft, tr = cropRegion.topRight;
-      const br = cropRegion.bottomRight, bl = cropRegion.bottomLeft;
-      const w = Math.max(100, Math.round(Math.max(
-        Math.hypot(tr.x-tl.x, tr.y-tl.y), Math.hypot(br.x-bl.x, br.y-bl.y),
-      )));
-      const h = Math.max(100, Math.round(Math.max(
-        Math.hypot(bl.x-tl.x, bl.y-tl.y), Math.hypot(br.x-tr.x, br.y-tr.y),
-      )));
-      // Use 'export' profile to preserve full source resolution
-      const cropped  = await perspectiveCrop(current.originalDataUrl, cropRegion, w, h, 'export');
-      const filtered = await applyFilter(cropped, current.filter, current.enhancementSettings);
-      setCurrent(prev => ({
-        ...prev,
-        originalDataUrl: cropped,
-        processedDataUrl: filtered,
-        cropRegion,
-        rotation: 0,
-        width: w,
-        height: h,
-      }));
-    } finally {
-      setProcessing(false);
-    }
+    // Preserve the immutable raw source. The new corners remain in raw-source
+    // coordinates so the next “Potong” starts from the correct full image.
+    const updated = { ...current, cropRegion };
+    setCurrent(updated);
+    await renderPage(updated);
   }
 
   if (view === 'crop') {
@@ -196,7 +172,7 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
         <span className="text-white/70 text-sm font-medium">
           Hal. {pageIndex + 1} / {totalPages}
         </span>
-        <Button variant="primary" size="sm" onClick={() => onSave(current)} disabled={processing}>
+        <Button variant="primary" size="sm" onClick={() => onSave(current)} disabled={processing || renderQueued}>
           <Check size={16} /> Simpan
         </Button>
       </div>
@@ -249,7 +225,7 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
               <button
                 onClick={handleResetEnhancement}
                 className="text-teal-400 text-xs hover:text-teal-300 disabled:opacity-40"
-                disabled={!hasNonDefaultSettings || processing}
+                disabled={!hasNonDefaultSettings || processing || renderQueued}
               >
                 Reset
               </button>
@@ -264,7 +240,7 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
                 role="switch"
                 aria-checked={!!current.enhancementSettings.autoDeskew}
                 onClick={handleToggleAutoDeskew}
-                disabled={processing}
+                disabled={processing || renderQueued}
                 className={cn(
                   'w-10 h-5 rounded-full transition-colors relative flex-shrink-0',
                   current.enhancementSettings.autoDeskew ? 'bg-teal-500' : 'bg-white/20',
@@ -318,19 +294,19 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
             icon={<RotateCcw size={20} />}
             label="Kiri"
             onClick={() => applyRotation('left')}
-            disabled={processing}
+            disabled={processing || renderQueued}
           />
           <ToolButton
             icon={<RotateCw size={20} />}
             label="Kanan"
             onClick={() => applyRotation('right')}
-            disabled={processing}
+            disabled={processing || renderQueued}
           />
           <ToolButton
             icon={<Crop size={20} />}
             label="Potong"
             onClick={() => setView('crop')}
-            disabled={processing}
+            disabled={processing || renderQueued}
           />
           <ToolButton
             icon={<Layers size={20} />}

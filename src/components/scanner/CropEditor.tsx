@@ -38,7 +38,7 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
   // Sync refs in effects to avoid "ref during render" lint error
   useEffect(() => { cropRef.current = crop; });
   useEffect(() => { displaySizeRef.current = displaySize; });
-  useEffect(() => { activeRef.current = activeCorner; });
+  useEffect(() => { activeRef.current = activeCorner; }, [activeCorner]);
 
   // Convert original image px → canvas CSS px
   const toCanvas = useCallback((pt: { x: number; y: number }) => {
@@ -214,11 +214,12 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
   }
 
   function findCorner(x: number, y: number): CornerKey | null {
-    if (!crop) return null;
+    const currentCrop = cropRef.current;
+    if (!currentCrop) return null;
     let best: CornerKey | null = null;
     let bestD = HIT_R;
     for (const key of CORNER_KEYS) {
-      const cp = toCanvas(crop[key]);
+      const cp = toCanvas(currentCrop[key]);
       const d  = Math.hypot(x - cp.x, y - cp.y);
       if (d < bestD) { bestD = d; best = key; }
     }
@@ -234,43 +235,30 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
     setCrop(prev => prev ? { ...prev, [key]: orig } : prev);
   }
 
-  // Pointer events (desktop + Android Chrome)
+  // Pointer Events cover current Safari iOS and Chrome Android. Do not register
+  // touch handlers as well: browsers emit compatibility touch events after pointer
+  // events, which used to clear the active handle midway through a drag.
   function onPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
     const { x, y } = getCanvasXY(e.clientX, e.clientY);
     const key = findCorner(x, y);
-    if (key) {
-      setActiveCorner(key);
-      (e.target as HTMLElement).setPointerCapture(e.pointerId);
-      e.preventDefault();
-    }
+    if (!key) return;
+    activeRef.current = key;
+    setActiveCorner(key);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
   }
   function onPointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (!activeCorner) return;
+    const key = activeRef.current;
+    if (!key) return;
     e.preventDefault();
     const { x, y } = getCanvasXY(e.clientX, e.clientY);
-    moveCorner(activeCorner, x, y);
+    moveCorner(key, x, y);
   }
   function onPointerUp(e: React.PointerEvent<HTMLCanvasElement>) {
-    setActiveCorner(null);
-    e.preventDefault();
-  }
-
-  // Touch events (iOS Safari — pointer events incomplete there)
-  function onTouchStart(e: React.TouchEvent<HTMLCanvasElement>) {
-    if (e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const { x, y } = getCanvasXY(t.clientX, t.clientY);
-    const key = findCorner(x, y);
-    if (key) { setActiveCorner(key); e.preventDefault(); }
-  }
-  function onTouchMove(e: React.TouchEvent<HTMLCanvasElement>) {
-    if (!activeCorner || e.touches.length !== 1) return;
-    e.preventDefault();
-    const t = e.touches[0];
-    const { x, y } = getCanvasXY(t.clientX, t.clientY);
-    moveCorner(activeCorner, x, y);
-  }
-  function onTouchEnd(e: React.TouchEvent<HTMLCanvasElement>) {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    activeRef.current = null;
     setActiveCorner(null);
     e.preventDefault();
   }
@@ -309,9 +297,6 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
-            onTouchStart={onTouchStart}
-            onTouchMove={onTouchMove}
-            onTouchEnd={onTouchEnd}
           />
         )}
       </div>
