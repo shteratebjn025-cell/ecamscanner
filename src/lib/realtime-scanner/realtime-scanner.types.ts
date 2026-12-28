@@ -5,7 +5,12 @@
  * All modules import from here — keep this file free of side effects.
  */
 
-import type { CropRegion, Point } from '@/types';
+import type { CropRegion } from '@/types';
+import type {
+  ActiveDetectorBackend,
+  DetectionMode,
+  HybridDetectorStatus,
+} from './detection-settings';
 
 // ─── Detection ────────────────────────────────────────────────────────────────
 
@@ -30,14 +35,18 @@ export type DetectionStatus =
   | 'capturing';
 
 export interface RealtimeDetectionResult {
-  /** Whether a valid quadrilateral was found. */
+  /** Whether a valid quadrilateral was found on this frame (or held across transient miss). */
   found: boolean;
   /** Normalised confidence in [0, 1]. */
   confidence: number;
-  /** Four corners in VIDEO pixel coordinates (not display). */
+  /** Four corners in VIDEO pixel coordinates (temporally smoothed via EMA). */
   corners: CropRegion | null;
   /** Overall status label for UI. */
   status: DetectionStatus;
+  /** True when corners are held from EMA buffer during a brief missed frame. */
+  isHeldFrame?: boolean;
+  /** Which detector backend produced this result. */
+  backend?: ActiveDetectorBackend;
 }
 
 // ─── Stability ────────────────────────────────────────────────────────────────
@@ -124,12 +133,14 @@ export interface CaptureResult {
 
 // ─── Worker protocol ──────────────────────────────────────────────────────────
 
-export type ScanWorkerIncomingType = 'DETECT' | 'CANCEL' | 'DISPOSE';
-export type ScanWorkerOutgoingType = 'RESULT' | 'ERROR' | 'READY';
+export type ScanWorkerIncomingType = 'DETECT' | 'SET_MODE' | 'RESET' | 'CANCEL' | 'DISPOSE';
+export type ScanWorkerOutgoingType = 'RESULT' | 'STATUS' | 'ERROR' | 'READY';
 
 export interface ScanWorkerIncoming {
   type: ScanWorkerIncomingType;
   jobId: string;
+  /** Detection mode update for SET_MODE messages. */
+  mode?: DetectionMode;
   /** ImageData transferred from the main thread for DETECT messages. */
   imageData?: ImageData;
   /** Proxy frame dimensions. */
@@ -144,6 +155,7 @@ export interface ScanWorkerOutgoing {
   type: ScanWorkerOutgoingType;
   jobId: string;
   result?: RealtimeDetectionResult;
+  status?: HybridDetectorStatus;
   error?: string;
 }
 

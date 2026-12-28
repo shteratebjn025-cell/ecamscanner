@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "modelPath": "/models/document-detector-int8.onnx",
+  "task": "auto",
+  "inputWidth": 256,
+  "inputHeight": 256,
+  "normalization": "zero-to-one",
+  "maxInferenceMs": 240
+}

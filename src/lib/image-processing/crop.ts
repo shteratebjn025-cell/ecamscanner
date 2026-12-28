@@ -9,7 +9,18 @@
 
 import type { CropRegion, ProcessingProfile } from '@/types';
 import { warpPerspective, computeOutputSize } from './homography';
+import { autoDeskewDataUrl } from './enhancement';
 import { PREVIEW_MAX_DIM, EXPORT_MAX_DIM } from '@/constants';
+
+export interface PerspectiveCropOptions {
+  /**
+   * Apply lightweight post-homography Auto-Deskew if text baselines remain
+   * slightly tilted (±0.3°..±maxDeskewAngleDeg). Default: true.
+   */
+  autoDeskew?: boolean;
+  /** Maximum residual tilt angle in degrees to auto-correct. Default: 7. */
+  maxDeskewAngleDeg?: number;
+}
 
 // ─── Resize ───────────────────────────────────────────────────────────────────
 
@@ -70,7 +81,10 @@ export async function perspectiveCrop(
   outputWidth: number,
   outputHeight: number,
   profile: ProcessingProfile = 'preview',
+  options: PerspectiveCropOptions = {},
 ): Promise<string> {
+  const { autoDeskew = true, maxDeskewAngleDeg = 7 } = options;
+
   // For preview: resize source for speed. For export: keep full resolution.
   const { dataUrl: src, scale } = await resizeImage(imageDataUrl, profile);
 
@@ -94,7 +108,12 @@ export async function perspectiveCrop(
   const ow = Math.max(10, outputWidth  > 0 ? Math.round(outputWidth  * scale) : computedW);
   const oh = Math.max(10, outputHeight > 0 ? Math.round(outputHeight * scale) : computedH);
 
-  return warpPerspective(src, scaledRegion, ow, oh);
+  const warped = await warpPerspective(src, scaledRegion, ow, oh);
+
+  if (!autoDeskew) return warped;
+
+  const { dataUrl: deskewed } = await autoDeskewDataUrl(warped, maxDeskewAngleDeg);
+  return deskewed;
 }
 
 // ─── Rotate ───────────────────────────────────────────────────────────────────

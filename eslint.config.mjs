@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendor / static runtime bundles served from public/:
+    "public/opencv.js",
+    "public/workers/**",
+    "public/sw.js",
   ]),
 ]);
 

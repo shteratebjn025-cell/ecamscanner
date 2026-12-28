@@ -10,7 +10,10 @@
  */
 
 import type { FilterId, EnhancementSettings } from '@/types';
-import { applyEnhancement, applyCLAHE } from './enhancement';
+import {
+  applyEnhancement,
+  divisionIlluminationNormalize,
+} from './enhancement';
 import { FILTER_THUMB_DIM } from '@/constants';
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -39,8 +42,10 @@ export async function applyFilter(
     shadowReduction:    settings?.shadowReduction    ?? 0,
     thresholdBlockSize: settings?.thresholdBlockSize ?? 15,
     thresholdC:         settings?.thresholdC         ?? 10,
+    autoDeskew:         settings?.autoDeskew         ?? false,
   };
   const hasEnhancement =
+    enhSettings.autoDeskew === true ||
     enhSettings.brightness !== 0 ||
     enhSettings.contrast   !== 0 ||
     enhSettings.saturation !== 0 ||
@@ -107,114 +112,88 @@ async function applyPreset(
   });
 }
 
-// ─── OmnisFix (Auto) — the flagship filter ───────────────────────────────────
+// ─── OmnisFix (Auto) & Document — Division Illumination Normalization ─────────
 //
-// Goal: produce a clean white-background document from a photo taken under
-// any lighting condition — same quality as CamScanner's OmnisFix.
-//
-// Algorithm:
-//   1. Per-channel background estimation via large Gaussian-approximated blur
-//      (separable box blur, radius = 20% of shorter dimension).
-//      Radius harus cukup besar untuk mencakup gradient bayangan seluruh dokumen.
-//   2. Divide each pixel by its local background estimate → flattens illumination.
-//   3. Scale so the BRIGHTEST pixels in the result land at 252 (near-white).
-//      This is more aggressive than a fixed target because it adapts to
-//      photos taken in dim/warm/uneven lighting.
-//   4. Post-process: auto-levels (1% clip) → contrast boost → unsharp mask.
-//
-// Key differences from previous version:
-//   - Radius 20% (was 15%) — better handles wide shadow gradients
-//   - Per-image white point calibration instead of fixed target=245
-//   - Stronger contrast (amount=40, was 30) and sharpen (strength=1.5, was 1.2)
-//   - autoLevels clip 0.01 (was 0.005) — more aggressive white clipping
+// CamScanner-grade clean document whitening:
+//   1. Division Illumination Normalization (`divisionIlluminationNormalize`):
+//      Morphological dilation erases dark ink strokes from the illumination model,
+//      followed by median + large-kernel Gaussian blur, then `src / bg * 255`.
+//      Eliminates hand/phone shadows and yellow indoor casts WITHOUT glowing text halos.
+//   2. Document tonal curve: snaps paper background cleanly to pure white while
+//      deepening ink blackness and preserving smooth anti-aliased glyph strokes.
+//   3. Edge-aware unsharp mask for razor-sharp text legibility.
 
 function presetOmnisFix(src: ImageData, w: number, h: number): ImageData {
-  const data = new Uint8ClampedArray(src.data);
+  // 1. Halo-free Division Illumination Normalization
+  let imageData = divisionIlluminationNormalize(src, {
+    strength:    1.0,
+    whiteKnee:   226,
+    kernelScale: 1.0,
+    maxGain:     3.8,
+  });
 
-  // 1. Extract per-channel arrays
-  const R = new Float32Array(w * h);
-  const G = new Float32Array(w * h);
-  const B = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    R[i] = data[i*4  ];
-    G[i] = data[i*4+1];
-    B[i] = data[i*4+2];
-  }
+  // 2. Gentle percentile auto-levels to anchor deepest ink black & pure paper white
+  imageData = autoLevels(imageData, 0.004);
 
-  // 2. Background estimation — large radius captures shadow gradients
-  //    20% of shorter dimension (was 15%) for more complete illumination model
-  const radius = Math.max(30, Math.round(Math.min(w, h) * 0.20));
-  const bgR = fastBoxBlurGray(R, w, h, radius);
-  const bgG = fastBoxBlurGray(G, w, h, radius);
-  const bgB = fastBoxBlurGray(B, w, h, radius);
+  // 3. Asymmetric document ink-contrast curve (deepens dark text while keeping >=238 pure white)
+  imageData = applyDocumentToneCurve(imageData, 36, 238);
 
-  // 3. Divide by background → normalize illumination
-  //    Use a fixed multiplier of 255 then find the actual white point
-  const eps = 1;
-  const norm = new Float32Array(w * h * 3);
-  let maxLum = 0;
-
-  for (let i = 0; i < w * h; i++) {
-    const nr = (R[i] / Math.max(eps, bgR[i])) * 255;
-    const ng = (G[i] / Math.max(eps, bgG[i])) * 255;
-    const nb = (B[i] / Math.max(eps, bgB[i])) * 255;
-    norm[i*3  ] = nr;
-    norm[i*3+1] = ng;
-    norm[i*3+2] = nb;
-    // Track brightest luminance to calibrate white point
-    const lum = 0.299*nr + 0.587*ng + 0.114*nb;
-    if (lum > maxLum) maxLum = lum;
-  }
-
-  // 4. Scale so the white point lands at 252 (nearly pure white)
-  //    This adapts to any lighting — dark room, yellow light, etc.
-  const whiteTarget = 252;
-  const whiteScale  = maxLum > 10 ? whiteTarget / maxLum : 1;
-
-  for (let i = 0; i < w * h; i++) {
-    data[i*4  ] = clamp255(Math.round(norm[i*3  ] * whiteScale));
-    data[i*4+1] = clamp255(Math.round(norm[i*3+1] * whiteScale));
-    data[i*4+2] = clamp255(Math.round(norm[i*3+2] * whiteScale));
-  }
-
-  // 5. Auto-levels (1% clip) — corrects residual color cast from warm/cool lighting
-  let imageData = autoLevels(mkImageData(data, w, h), 0.01);
-
-  // 6. Stronger contrast boost — makes ink pop against white background
-  imageData = applyContrastLUT(imageData, 40);
-
-  // 7. Sharper unsharp mask — text crispness after blur/divide softening
-  imageData = unsharpMask(imageData, w, h, 1.5, 1.0);
+  // 4. Crisp edge-preserving unsharp mask
+  imageData = unsharpMask(imageData, w, h, 1.35, 1.0);
 
   return imageData;
 }
 
-// ─── Magic Color ──────────────────────────────────────────────────────────────
+// ─── Magic Color — Division Normalization + Selective Chroma & Paper Clean ───
 //
-// OmnisFix base + vibrance + color preservation.
-// Use for documents with stamps, photos, colored text.
+// CamScanner-style Magic Color:
+//   1. Division Illumination Normalization removes shadows and color casts.
+//   2. Background paper neutralization: high-luminance, low-saturation pixels
+//      (paper grain) are desaturated cleanly toward pure white so chromatic noise
+//      never turns into rainbow speckles.
+//   3. Foreground ink/stamp vibrance: colored stamps, signatures, highlights, and
+//      diagrams receive selective chroma & contrast amplification.
+//   4. Edge-preserving sharpening keeps colored & black text razor sharp.
 
 function presetMagicColor(src: ImageData, w: number, h: number): ImageData {
-  // Start with OmnisFix background normalization
-  const d = presetOmnisFix(src, w, h);
+  // 1. Division normalization (removes shadows & warm light casts)
+  let imageData = divisionIlluminationNormalize(src, {
+    strength:    1.0,
+    whiteKnee:   228,
+    kernelScale: 1.0,
+    maxGain:     3.8,
+  });
 
-  // Boost color saturation to make colors vivid after normalization
-  const data = new Uint8ClampedArray(d.data);
-  const vibrance = 0.5;
+  imageData = autoLevels(imageData, 0.003);
+  imageData = applyDocumentToneCurve(imageData, 34, 240);
+
+  // 2. Content-aware paper whitening vs ink/stamp vibrance boost
+  const data = new Uint8ClampedArray(imageData.data);
   for (let i = 0; i < data.length; i += 4) {
-    const r = data[i], g = data[i+1], b = data[i+2];
+    const r = data[i], g = data[i + 1], b = data[i + 2];
     const mx = Math.max(r, g, b);
     const mn = Math.min(r, g, b);
     const sat = mx === 0 ? 0 : (mx - mn) / mx;
-    // Only boost desaturated colors (not already-vivid ones)
-    const boost = vibrance * Math.max(0, 1 - sat * 2);
-    const gr = 0.299*r + 0.587*g + 0.114*b;
-    data[i  ] = clamp255(Math.round(gr + (1+boost)*(r-gr)));
-    data[i+1] = clamp255(Math.round(gr + (1+boost)*(g-gr)));
-    data[i+2] = clamp255(Math.round(gr + (1+boost)*(b-gr)));
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+    if (lum >= 228 && sat < 0.085) {
+      // Paper background pixel: strip residual chroma noise & push smoothly to pure white
+      const whitePull = Math.min(1, (lum - 228) / 22);
+      const neutral = Math.round(lum + (255 - lum) * whitePull * 0.75);
+      data[i    ] = clamp255(Math.round(r + (neutral - r) * 0.85));
+      data[i + 1] = clamp255(Math.round(g + (neutral - g) * 0.85));
+      data[i + 2] = clamp255(Math.round(b + (neutral - b) * 0.85));
+    } else if (sat >= 0.04) {
+      // Colored ink, stamp, highlighter, or graphic: bell-shaped vibrance boost
+      // Peaks on mid-saturation colors (0.15..0.55), tapers near 1.0 to avoid clipping
+      const vibranceGain = 0.58 * (1 - sat * 0.55);
+      data[i    ] = clamp255(Math.round(lum + (1 + vibranceGain) * (r - lum)));
+      data[i + 1] = clamp255(Math.round(lum + (1 + vibranceGain) * (g - lum)));
+      data[i + 2] = clamp255(Math.round(lum + (1 + vibranceGain) * (b - lum)));
+    }
   }
 
-  return mkImageData(data, d.width, d.height);
+  return unsharpMask(mkImageData(data, w, h), w, h, 1.3, 1.0);
 }
 
 // ─── Grayscale ────────────────────────────────────────────────────────────────
@@ -330,49 +309,24 @@ function presetLighten(src: ImageData, w: number, h: number): ImageData {
   return autoLevels(mkImageData(data, w, h), 0.01);
 }
 
-// ─── Shadow Reduction ─────────────────────────────────────────────────────────
+// ─── Shadow Reduction / Document ("Tanpa Bayang" / legacy "document") ────────
 //
-// Most aggressive — for documents with strong shadows (book spine, hand shadow).
-// Uses the same adaptive white-point calibration as OmnisFix but with
-// an even larger blur radius and a cap on scale to prevent noise amplification.
+// Dedicated clean Document / Shadow-Removal preset:
+// Uses wider-kernel Division Illumination Normalization (`dilate` + median +
+// large Gaussian blur) to remove heavy phone/hand shadows and book-spine
+// falloff while keeping text crisp and paper pure white.
 
 function presetShadowReduction(src: ImageData, w: number, h: number): ImageData {
-  const data = new Uint8ClampedArray(src.data);
+  let result = divisionIlluminationNormalize(src, {
+    strength:    1.0,
+    whiteKnee:   222,
+    kernelScale: 1.2,
+    maxGain:     4.0,
+  });
 
-  const R = new Float32Array(w * h);
-  const G = new Float32Array(w * h);
-  const B = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    R[i] = data[i*4]; G[i] = data[i*4+1]; B[i] = data[i*4+2];
-  }
-
-  // Large radius for wide shadow gradients (25% of image)
-  const radius = Math.max(40, Math.round(Math.min(w, h) * 0.25));
-  const bgR = fastBoxBlurGray(R, w, h, radius);
-  const bgG = fastBoxBlurGray(G, w, h, radius);
-  const bgB = fastBoxBlurGray(B, w, h, radius);
-
-  // Adaptive white point (same as OmnisFix) with cap at 3× to prevent noise
-  let maxLum = 0;
-  const norm = new Float32Array(w * h * 3);
-  for (let i = 0; i < w * h; i++) {
-    const nr = Math.min((R[i] / Math.max(1, bgR[i])) * 255, 255 * 3);
-    const ng = Math.min((G[i] / Math.max(1, bgG[i])) * 255, 255 * 3);
-    const nb = Math.min((B[i] / Math.max(1, bgB[i])) * 255, 255 * 3);
-    norm[i*3] = nr; norm[i*3+1] = ng; norm[i*3+2] = nb;
-    const lum = 0.299*nr + 0.587*ng + 0.114*nb;
-    if (lum > maxLum) maxLum = lum;
-  }
-  const scale = maxLum > 10 ? 252 / maxLum : 1;
-  for (let i = 0; i < w * h; i++) {
-    data[i*4  ] = clamp255(Math.round(norm[i*3  ] * scale));
-    data[i*4+1] = clamp255(Math.round(norm[i*3+1] * scale));
-    data[i*4+2] = clamp255(Math.round(norm[i*3+2] * scale));
-  }
-
-  let result = autoLevels(mkImageData(data, w, h), 0.01);
-  result = applyContrastLUT(result, 35);
-  result = unsharpMask(result, w, h, 1.2, 1.0);
+  result = autoLevels(result, 0.004);
+  result = applyDocumentToneCurve(result, 38, 236);
+  result = unsharpMask(result, w, h, 1.35, 1.0);
   return result;
 }
 
@@ -445,7 +399,7 @@ function presetTextErase(src: ImageData, w: number, h: number): ImageData {
 
 function presetEconomy(src: ImageData, w: number, h: number): ImageData {
   // Start clean
-  let result = presetOmnisFix(src, w, h);
+  const result = presetOmnisFix(src, w, h);
 
   // Reduce contrast: bring blacks up toward mid-gray (saves ink)
   // LUT: 0 → 60, 255 → 255 (linear remap)
@@ -524,6 +478,36 @@ function applyContrastLUT(src: ImageData, amount: number): ImageData {
     data[i  ] = lut[data[i  ]];
     data[i+1] = lut[data[i+1]];
     data[i+2] = lut[data[i+2]];
+  }
+  return mkImageData(data, src.width, src.height);
+}
+
+/**
+ * Document-tuned tonal LUT:
+ * - Deepens ink blacks/dark grays (`contrastAmount`) for crisp legibility
+ * - Smoothly maps near-white paper pixels (`>= whiteFloor`) to clean 255
+ *   without binary aliasing on glyph edges.
+ */
+function applyDocumentToneCurve(
+  src: ImageData,
+  contrastAmount: number,
+  whiteFloor: number,
+): ImageData {
+  const factor = (259 * (contrastAmount + 255)) / (255 * (259 - contrastAmount));
+  const lut    = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    let v = factor * (i - 134) + 134;
+    if (i >= whiteFloor) {
+      const t = (i - whiteFloor) / Math.max(1, 255 - whiteFloor);
+      v = v + (255 - v) * (t * t);
+    }
+    lut[i] = clamp255(Math.round(v));
+  }
+  const data = new Uint8ClampedArray(src.data);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i    ] = lut[data[i    ]];
+    data[i + 1] = lut[data[i + 1]];
+    data[i + 2] = lut[data[i + 2]];
   }
   return mkImageData(data, src.width, src.height);
 }
