@@ -14,7 +14,7 @@ export type ExifOrientation = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
  * Parse EXIF orientation from a JPEG ArrayBuffer.
  * Returns 1 (no rotation) if not found or not JPEG.
  */
-function getExifOrientation(buffer: ArrayBuffer): ExifOrientation {
+export function getExifOrientation(buffer: ArrayBuffer): ExifOrientation {
   const view = new DataView(buffer);
 
   // JPEG magic bytes: FF D8

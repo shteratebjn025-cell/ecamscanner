@@ -1,68 +1,63 @@
 'use client';
 import { useState, useCallback } from 'react';
 import { FileSearch, Copy, CheckCircle, AlertCircle, Loader2, Languages, ChevronDown, ChevronUp } from 'lucide-react';
-import type { ScannedPage, OcrStatus } from '@/types';
-import { runOCR } from '@/lib/ocr/adapter';
+import type { ScannedPage, OcrStatus, OcrLayer } from '@/types';
+import { OCR_LANGUAGES, createOcrEngine, type OcrEngine } from '@/lib/ocr/adapter';
+import { ocrGeometryKey } from '@/lib/ocr/layer';
 import Button from '@/components/ui/Button';
 import { cn } from '@/lib/utils/cn';
 
 interface OcrPanelProps {
   pages: ScannedPage[];
-  onUpdatePage: (pageId: string, ocrStatus: OcrStatus, ocrText: string) => void;
+  onUpdatePage: (pageId: string, ocrStatus: OcrStatus, ocrText: string, ocrLayer?: OcrLayer) => void;
 }
 
-const LANG_OPTIONS = [
-  { value: 'ind+eng', label: 'Indonesia + English' },
-  { value: 'ind',     label: 'Indonesia' },
-  { value: 'eng',     label: 'English' },
-];
 
 export default function OcrPanel({ pages, onUpdatePage }: OcrPanelProps) {
   const [lang, setLang]           = useState('ind+eng');
   const [running, setRunning]     = useState(false);
   const [currentPage, setCurrentPage] = useState<number | null>(null);
+  const [total, setTotal]         = useState(0);
+  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [error, setError]         = useState<string | null>(null);
   const [progress, setProgress]   = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [copied, setCopied]       = useState<string | null>(null);
 
-  const runAll = useCallback(async () => {
+  /**
+   * OCR the given pages with ONE worker (the language data is loaded once, not per page).
+   * Results go to the parent; "processing" is tracked locally so it is not persisted.
+   */
+  const recognizePages = useCallback(async (targets: ScannedPage[]) => {
     setRunning(true);
-    for (let i = 0; i < pages.length; i++) {
-      const page = pages[i];
-      setCurrentPage(i);
-      onUpdatePage(page.id, 'processing', '');
-      const result = await runOCR(
-        page.processedDataUrl,
-        { lang },
-        (p) => setProgress(p.status),
-      );
-      onUpdatePage(
-        page.id,
-        result.error ? 'failed' : 'done',
-        result.text,
-      );
+    setError(null);
+    setTotal(targets.length);
+    let engine: OcrEngine | null = null;
+    try {
+      engine = await createOcrEngine(lang, (p) => setProgress(p.status));
+      for (let i = 0; i < targets.length; i++) {
+        const page = targets[i];
+        setCurrentPage(i);
+        setProcessingId(page.id);
+        const result = await engine.recognize(page.processedDataUrl, {
+          geometryKey: ocrGeometryKey(page),
+          onProgress: (p) => setProgress(p.status),
+        });
+        onUpdatePage(page.id, result.error ? 'failed' : 'done', result.text, result.layer);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'OCR gagal dijalankan.');
+    } finally {
+      await engine?.terminate();
+      setRunning(false);
+      setCurrentPage(null);
+      setProcessingId(null);
+      setProgress('');
     }
-    setRunning(false);
-    setCurrentPage(null);
-    setProgress('');
-  }, [pages, lang, onUpdatePage]);
-
-  const runSingle = useCallback(async (page: ScannedPage) => {
-    setRunning(true);
-    onUpdatePage(page.id, 'processing', '');
-    const result = await runOCR(
-      page.processedDataUrl,
-      { lang },
-      (p) => setProgress(p.status),
-    );
-    onUpdatePage(
-      page.id,
-      result.error ? 'failed' : 'done',
-      result.text,
-    );
-    setRunning(false);
-    setProgress('');
   }, [lang, onUpdatePage]);
+
+  const runAll = useCallback(() => recognizePages(pages), [pages, recognizePages]);
+  const runSingle = useCallback((page: ScannedPage) => recognizePages([page]), [recognizePages]);
 
   function copyText(text: string, id: string) {
     navigator.clipboard.writeText(text).then(() => {
@@ -122,7 +117,7 @@ export default function OcrPanel({ pages, onUpdatePage }: OcrPanelProps) {
             <Languages size={12} /> Bahasa
           </label>
           <div className="flex gap-2">
-            {LANG_OPTIONS.map(({ value, label }) => (
+            {OCR_LANGUAGES.map(({ value, label }) => (
               <button
                 key={value}
                 onClick={() => setLang(value)}
@@ -149,7 +144,7 @@ export default function OcrPanel({ pages, onUpdatePage }: OcrPanelProps) {
           {running ? (
             <span className="flex items-center gap-2">
               <Loader2 size={14} className="animate-spin" />
-              {currentPage !== null ? `Hal. ${currentPage + 1}/${pages.length}` : ''} {progress}
+              {currentPage !== null ? `Hal. ${currentPage + 1}/${total}` : ''} {progress}
             </span>
           ) : (
             <>
@@ -158,15 +153,17 @@ export default function OcrPanel({ pages, onUpdatePage }: OcrPanelProps) {
             </>
           )}
         </Button>
+        {error && (
+          <p role="alert" className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
+        )}
       </div>
-
       {/* Results per page */}
       <div className="divide-y divide-gray-100">
         {pages.map((page, idx) => (
           <div key={page.id} className="px-4 py-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <StatusIcon status={page.ocrStatus} />
+                <StatusIcon status={processingId === page.id ? 'processing' : page.ocrStatus} />
                 <span className="text-sm font-medium text-gray-800">Halaman {idx + 1}</span>
                 {page.ocrStatus === 'done' && page.ocrText && (
                   <span className="text-xs text-gray-400">{page.ocrText.length} karakter</span>

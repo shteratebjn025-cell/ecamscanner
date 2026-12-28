@@ -95,6 +95,31 @@ export type Orientation = 'portrait' | 'landscape';
 
 export type OcrStatus = 'not-started' | 'processing' | 'done' | 'failed';
 
+/** One recognized word, positioned in pixels of the image OCR ran on (origin top-left, y down). */
+export interface OcrWord {
+  text: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  /** Tesseract confidence, 0..100. */
+  confidence: number;
+  /** y of the text baseline at the start of the word. */
+  baselineY: number;
+  /** Estimated font size (em), in image pixels. */
+  fontSize: number;
+}
+
+/** Word boxes for one page, used to build the invisible (searchable) PDF text layer. */
+export interface OcrLayer {
+  /** Pixel size of the image OCR ran on. */
+  width: number;
+  height: number;
+  /** Fingerprint of the page geometry (rotation / crop / deskew) when OCR ran. */
+  geometryKey: string;
+  words: OcrWord[];
+}
+
 export interface ScannedPage {
   id: string;
   originalDataUrl: string;       // raw captured/uploaded image (master — never downscaled for processing only)
@@ -107,6 +132,8 @@ export interface ScannedPage {
   height: number;
   ocrStatus: OcrStatus;
   ocrText: string;
+  /** Word boxes from OCR. Optional: absent on pages OCR'd before this existed or restored from the cloud. */
+  ocrLayer?: OcrLayer;
 }
 
 export interface ScannedDocument {

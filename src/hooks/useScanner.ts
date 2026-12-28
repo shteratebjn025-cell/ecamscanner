@@ -1,7 +1,7 @@
 'use client';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import type { ScannedPage, CropRegion, FilterId, AppStep, EnhancementSettings } from '@/types';
+import type { ScannedPage, CropRegion, FilterId, AppStep, EnhancementSettings, OcrLayer, OcrStatus } from '@/types';
 import { defaultEnhancementSettings, normalizeFilterId } from '@/types';
 import { detectEdges, detectEdgesFull, defaultCropRegion } from '@/lib/image-processing/edge-detection';
 import { detectDocumentOpenCV } from '@/lib/image-processing/opencv-full-detector';
@@ -397,6 +397,22 @@ export function useScanner() {
     });
   }, []);
 
+  /**
+   * Store an OCR result on a page. Going through state (not straight to IndexedDB) means the
+   * OCR panel, the export dialog and the persistence effect above all see the same data.
+   */
+  const handleOcrResult = useCallback((
+    pageId: string,
+    ocrStatus: OcrStatus,
+    ocrText: string,
+    ocrLayer?: OcrLayer,
+  ) => {
+    setState((s) => ({
+      ...s,
+      pages: s.pages.map((p) => (p.id === pageId ? { ...p, ocrStatus, ocrText, ocrLayer } : p)),
+    }));
+  }, []);
+
   const updateDocumentName = useCallback((name: string) => {
     setState((s) => ({ ...s, documentName: name }));
   }, []);
@@ -420,6 +436,7 @@ export function useScanner() {
     handleGalleryFiles,
     reset,
     updateDocumentName,
+    handleOcrResult,
   };
 }
 

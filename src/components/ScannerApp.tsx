@@ -16,8 +16,7 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner';
 import Modal from '@/components/ui/Modal';
 import Button from '@/components/ui/Button';
 import { useScanner } from '@/hooks/useScanner';
-import { updateDocumentOcr } from '@/lib/storage/documents';
-import type { DocumentRecord, OcrStatus } from '@/types';
+import type { DocumentRecord, OcrLayer, OcrStatus } from '@/types';
 
 export default function ScannerApp() {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -39,13 +38,13 @@ export default function ScannerApp() {
     handleGalleryFiles,
     reset,
     updateDocumentName,
+    handleOcrResult,
   } = useScanner();
 
   const [showExport,    setShowExport]    = useState(false);
   const [showOcr,       setShowOcr]       = useState(false);
   const [reopenDoc,     setReopenDoc]     = useState<DocumentRecord | null>(null);
   const [sourceModal,   setSourceModal]   = useState(false);
-  const [currentDocId,  setCurrentDocId]  = useState<string | null>(null);
 
   // Auto-dismiss errors after 4 s
   useEffect(() => {
@@ -70,19 +69,16 @@ export default function ScannerApp() {
 
   function handleOpenDoc(doc: DocumentRecord) {
     loadPages(doc.pages, doc.name, doc.id, doc.createdAt);
-    setCurrentDocId(doc.id);
     setReopenDoc(null);
     setShowExport(true);
   }
 
-  // OCR page update — write to in-memory state only here; db write happens in ExportModal save
-  const handleOcrUpdate = useCallback((pageId: string, status: OcrStatus, text: string) => {
-    // Update in running scanner state via loadPages trick — handled per page
-    // Also persist to IndexedDB if we have a saved doc id
-    if (currentDocId) {
-      updateDocumentOcr(currentDocId, pageId, status, text).catch(() => {});
-    }
-  }, [currentDocId]);
+  // OCR results go into scanner state; the hook's persistence effect then saves them with the document.
+  // "processing" is only a transient label inside the OCR panel and is not stored.
+  const handleOcrUpdate = useCallback((pageId: string, status: OcrStatus, text: string, layer?: OcrLayer) => {
+    if (status === 'processing') return;
+    handleOcrResult(pageId, status, text, layer);
+  }, [handleOcrResult]);
 
   // ─── Hidden file input ───────────────────────────────────────────────────
   const fileInputEl = (

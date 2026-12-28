@@ -5,9 +5,11 @@
  * No server round-trip — runs entirely in the browser.
  */
 
-import { PDFDocument, degrees, rgb } from 'pdf-lib';
+import { PDFDocument, degrees, type PDFFont } from 'pdf-lib';
 import type { ScannedPage, PageSize, Orientation } from '@/types';
 import { PAGE_SIZES } from '@/constants';
+import { getUsableOcrLayer } from '@/lib/ocr/layer';
+import { drawOcrLayer, embedOcrFont, placementForImageRect } from './ocr-layer';
 
 export interface PdfGenerateOptions {
   pages: ScannedPage[];
@@ -15,8 +17,23 @@ export interface PdfGenerateOptions {
   orientation: Orientation;
   quality?: number;       // JPEG quality 0..1 (default 0.92)
   margin?: number;        // margin in PDF points (default 0)
-  includeOcrLayer?: boolean; // future: embed OCR text layer
+  /**
+   * Add an invisible text layer from each page's OCR word boxes, so the PDF is
+   * searchable (Ctrl+F) and its text can be selected and copied.
+   */
+  includeOcrLayer?: boolean;
+  /** Called for every page that could not get a text layer, with the reason. */
+  onOcrLayerSkipped?: (info: { pageIndex: number; reason: OcrLayerSkipReason }) => void;
 }
+
+/**
+ * - `no-data`:      the page has no OCR word boxes (OCR not run yet).
+ * - `page-changed`: the page was cropped / rotated / deskewed after OCR, so the boxes no longer match.
+ */
+export type OcrLayerSkipReason = 'no-data' | 'page-changed';
+
+/** Pixel tolerance when comparing OCR image size with the embedded image size. */
+const OCR_SIZE_TOLERANCE_PX = 1;
 
 // Local PDF.js worker path served from /public/workers/ (offline-ready, zero CDN dependency)
 const LOCAL_PDFJS_WORKER_SRC = '/workers/pdf.worker.min.mjs';
@@ -62,8 +79,9 @@ async function resolveEmbeddableImage(
 export async function generatePdf(options: PdfGenerateOptions): Promise<Uint8Array> {
   const { pages, pageSize, orientation, margin = 0 } = options;
   const pdfDoc = await PDFDocument.create();
-
-  for (const page of pages) {
+  let ocrFont: PDFFont | null = null;
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
+    const page = pages[pageIndex];
     const dataUrl = page.processedDataUrl;
     if (!dataUrl) continue;
 
@@ -112,16 +130,27 @@ export async function generatePdf(options: PdfGenerateOptions): Promise<Uint8Arr
 
     pdfPage.drawImage(image, { x, y, width: drawWidth, height: drawHeight });
 
-    // If OCR text available, embed as invisible text layer
-    if (page.ocrStatus === 'done' && page.ocrText && options.includeOcrLayer) {
-      // Basic text layer — positioned at bottom for copy/search capability
-      pdfPage.drawText(page.ocrText, {
-        x: 0,
-        y: 0,
-        size: 1,
-        color: rgb(1, 1, 1), // white (invisible)
-        opacity: 0.01,
-      });
+    if (options.includeOcrLayer) {
+      const layer = getUsableOcrLayer(page);
+      if (!layer) {
+        options.onOcrLayerSkipped?.({
+          pageIndex,
+          reason: page.ocrLayer && page.ocrLayer.words.length > 0 ? 'page-changed' : 'no-data',
+        });
+      } else if (
+        Math.abs(layer.width - image.width) > OCR_SIZE_TOLERANCE_PX ||
+        Math.abs(layer.height - image.height) > OCR_SIZE_TOLERANCE_PX
+      ) {
+        options.onOcrLayerSkipped?.({ pageIndex, reason: 'page-changed' });
+      } else {
+        ocrFont ??= await embedOcrFont(pdfDoc);
+        drawOcrLayer(
+          pdfPage,
+          ocrFont,
+          layer,
+          placementForImageRect({ x, y, width: drawWidth, height: drawHeight }, layer),
+        );
+      }
     }
   }
 

@@ -56,8 +56,9 @@ export const PAGE_SIZES: Record<PageSize, { width: number; height: number }> = {
 // ─── Storage ──────────────────────────────────────────────────────────────────
 
 export const DB_NAME = 'ecamscanner-db';
-export const DB_VERSION = 2; // bumped for schema v2 (enhancement settings, ocr fields)
+export const DB_VERSION = 3; // v2: enhancement settings + ocr fields; v3: saved signatures store
 export const STORE_DOCUMENTS = 'documents';
+export const STORE_SIGNATURES = 'signatures';
 
 export const DEFAULT_DOC_NAME_PREFIX = 'Scan';
 

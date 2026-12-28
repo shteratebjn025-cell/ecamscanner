@@ -6,13 +6,13 @@
  */
 
 import { openDB, type IDBPDatabase } from 'idb';
-import type { DocumentRecord, ScannedPage } from '@/types';
+import type { DocumentRecord, OcrLayer, ScannedPage } from '@/types';
 import { defaultEnhancementSettings, normalizeFilterId } from '@/types';
-import { DB_NAME, DB_VERSION, STORE_DOCUMENTS } from '@/constants';
+import { DB_NAME, DB_VERSION, STORE_DOCUMENTS, STORE_SIGNATURES } from '@/constants';
 
 let _db: IDBPDatabase | null = null;
 
-async function getDb(): Promise<IDBPDatabase> {
+export async function getDb(): Promise<IDBPDatabase> {
   if (_db) return _db;
   _db = await openDB(DB_NAME, DB_VERSION, {
     upgrade(db, oldVersion) {
@@ -26,6 +26,19 @@ async function getDb(): Promise<IDBPDatabase> {
         // Index already created above on first setup
         // For existing DBs: migration happens lazily in migrateDocument()
       }
+      // Version 3: saved signatures for the "Tanda Tangan PDF" tool (additive).
+      if (!db.objectStoreNames.contains(STORE_SIGNATURES)) {
+        const sigs = db.createObjectStore(STORE_SIGNATURES, { keyPath: 'id' });
+        sigs.createIndex('createdAt', 'createdAt');
+      }
+    },
+    // Another tab still holds an older version open: close ours so its upgrade can proceed.
+    blocking() {
+      _db?.close();
+      _db = null;
+    },
+    terminated() {
+      _db = null;
     },
   });
   return _db;
@@ -64,6 +77,8 @@ function migratePage(raw: any): ScannedPage {
     height:           raw.height ?? 0,
     ocrStatus:        raw.ocrStatus  ?? 'not-started',
     ocrText:          raw.ocrText    ?? '',
+    // Optional word boxes for the searchable-PDF layer; older records simply do not have them.
+    ocrLayer:         Array.isArray(raw.ocrLayer?.words) ? (raw.ocrLayer as OcrLayer) : undefined,
   };
 }
 
@@ -105,13 +120,14 @@ export async function updateDocumentOcr(
   pageId: string,
   ocrStatus: ScannedPage['ocrStatus'],
   ocrText: string,
+  ocrLayer?: OcrLayer,
 ): Promise<void> {
   const db  = await getDb();
   const doc = await db.get(STORE_DOCUMENTS, docId);
   if (!doc) return;
   const migrated = migrateDocument(doc);
   migrated.pages = migrated.pages.map((p) =>
-    p.id === pageId ? { ...p, ocrStatus, ocrText } : p,
+    p.id === pageId ? { ...p, ocrStatus, ocrText, ocrLayer } : p,
   );
   migrated.updatedAt = Date.now();
   await db.put(STORE_DOCUMENTS, migrated);

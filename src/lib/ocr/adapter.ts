@@ -1,23 +1,35 @@
 /**
- * OCR Adapter — v2.0
+ * OCR Adapter — v2.1
  *
- * Abstracts OCR engine so it can be swapped without changing calling code.
- * Currently uses Tesseract.js (browser WASM) loaded lazily.
+ * Abstracts the OCR engine so it can be swapped without changing callers.
+ * Uses Tesseract.js (browser WASM), loaded lazily.
  *
- * Usage:
- *   const result = await runOCR(imageDataUrl, { lang: 'ind+eng' });
+ * Two ways to use it:
+ *  - `runOCR(image)`            one-off, creates and disposes a worker.
+ *  - `createOcrEngine(lang)`    reuse one worker for many pages (much faster:
+ *                               the language data is loaded once). Always call
+ *                               `terminate()` when finished.
+ *
+ * Besides the plain text, each result carries an `OcrLayer`: every word with
+ * its bounding box, used to build searchable PDFs.
  */
+import type { OcrLayer } from '@/types';
+import { buildOcrLayer } from './layer';
 
 export interface OcrOptions {
   /** Tesseract language string, e.g. 'ind+eng', 'eng', 'ind' */
   lang?: string;
   /** If true, skip OCR and return empty (for preview/test) */
   dryRun?: boolean;
+  /** Recorded in the layer so a later export can tell if the page changed (see `ocrGeometryKey`). */
+  geometryKey?: string;
 }
 
 export interface OcrResult {
   text: string;
   confidence: number; // 0..100 (Tesseract's mean confidence)
+  /** Word boxes; absent when OCR failed or found nothing. */
+  layer?: OcrLayer;
   error?: string;
 }
 
@@ -26,12 +38,107 @@ export interface OcrProgress {
   progress: number; // 0..1
 }
 
-// ─── Main OCR function ────────────────────────────────────────────────────────
+export const OCR_LANGUAGES = [
+  { value: 'ind+eng', label: 'Indonesia + English' },
+  { value: 'ind',     label: 'Indonesia' },
+  { value: 'eng',     label: 'English' },
+] as const;
+
+export type OcrImage = string | HTMLCanvasElement;
+
+/** Failure with a message that is already safe to show the user. */
+export class OcrError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OcrError';
+  }
+}
+
+export interface OcrEngine {
+  recognize(
+    image: OcrImage,
+    options?: { geometryKey?: string; onProgress?: (p: OcrProgress) => void },
+  ): Promise<OcrResult>;
+  terminate(): Promise<void>;
+}
+
+async function imageSize(image: OcrImage): Promise<{ width: number; height: number }> {
+  if (typeof image !== 'string') return { width: image.width, height: image.height };
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => reject(new OcrError('Gambar tidak bisa dibaca untuk OCR.'));
+    img.src = image;
+  });
+}
+
+// ─── Engine (one worker, many pages) ──────────────────────────────────────────
+
+export async function createOcrEngine(
+  lang = 'ind+eng',
+  onStatus?: (p: OcrProgress) => void,
+): Promise<OcrEngine> {
+  // Lazy import: Tesseract.js is only downloaded when OCR is actually used.
+  const Tesseract = await import('tesseract.js');
+
+  // Progress is routed to whichever page is currently being recognized.
+  let pageProgress: ((p: OcrProgress) => void) | undefined = onStatus;
+  const logger = (m: { status: string; progress: number }) => {
+    if (m.status === 'recognizing text') {
+      pageProgress?.({ status: 'Mengenali teks...', progress: m.progress });
+    } else if (m.status.startsWith('loading') || m.status.startsWith('initializ')) {
+      pageProgress?.({ status: 'Memuat mesin OCR...', progress: m.progress });
+    }
+  };
+
+  let worker: Awaited<ReturnType<typeof Tesseract.createWorker>>;
+  try {
+    worker = await Tesseract.createWorker(lang, 1, { logger });
+  } catch (err) {
+    console.error('[ocr] createWorker failed', err);
+    throw new OcrError(
+      'Mesin OCR atau data bahasa gagal dimuat. Pastikan perangkat terhubung ke internet (hanya diperlukan saat pertama kali), lalu coba lagi.',
+    );
+  }
+
+  return {
+    async recognize(image, options = {}) {
+      pageProgress = options.onProgress;
+      try {
+        const { width, height } = await imageSize(image);
+        const result = await worker.recognize(
+          image,
+          {},
+          { text: true, blocks: true, hocr: false, tsv: false },
+        );
+        const layer = buildOcrLayer(result.data.blocks, width, height, options.geometryKey ?? '');
+        return {
+          text: result.data.text.trim(),
+          confidence: result.data.confidence,
+          layer: layer.words.length > 0 ? layer : undefined,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { text: '', confidence: 0, error: `OCR gagal: ${message}` };
+      } finally {
+        pageProgress = onStatus;
+      }
+    },
+    async terminate() {
+      try {
+        await worker.terminate();
+      } catch {
+        /* already gone */
+      }
+    },
+  };
+}
+
+// ─── One-off OCR (kept for existing callers) ──────────────────────────────────
 
 /**
  * Run OCR on an image data URL.
- * Lazy-loads Tesseract.js on first call.
- * Returns extracted text and confidence.
+ * Never throws: failures come back in `result.error`.
  */
 export async function runOCR(
   imageDataUrl: string,
@@ -39,57 +146,47 @@ export async function runOCR(
   onProgress?: (p: OcrProgress) => void,
 ): Promise<OcrResult> {
   const { lang = 'ind+eng', dryRun = false } = options;
-
   if (dryRun) return { text: '', confidence: 0 };
 
+  let engine: OcrEngine | null = null;
   try {
-    // Lazy import Tesseract.js — only loaded when OCR is actually used
-    const Tesseract = await import('tesseract.js');
-
-    onProgress?.({ status: 'Memuat model OCR...', progress: 0.1 });
-
-    const result = await Tesseract.recognize(imageDataUrl, lang, {
-      logger: (m) => {
-        if (m.status === 'recognizing text') {
-          onProgress?.({ status: 'Mengenali teks...', progress: 0.2 + m.progress * 0.7 });
-        } else if (m.status === 'loading tesseract core') {
-          onProgress?.({ status: 'Memuat OCR engine...', progress: 0.05 });
-        } else if (m.status === 'initializing api') {
-          onProgress?.({ status: 'Menginisialisasi OCR...', progress: 0.15 });
-        }
-      },
-    });
-
+    engine = await createOcrEngine(lang, onProgress);
+    const result = await engine.recognize(imageDataUrl, { geometryKey: options.geometryKey, onProgress });
     onProgress?.({ status: 'Selesai', progress: 1 });
-
-    return {
-      text: result.data.text.trim(),
-      confidence: result.data.confidence,
-    };
+    return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return {
-      text: '',
-      confidence: 0,
-      error: `OCR gagal: ${message}`,
-    };
+    return { text: '', confidence: 0, error: err instanceof OcrError ? message : `OCR gagal: ${message}` };
+  } finally {
+    await engine?.terminate();
   }
 }
 
 /**
- * Run OCR on multiple pages sequentially.
+ * Run OCR on multiple pages sequentially, reusing one worker.
  * onPageProgress: called after each page with page index and partial result.
  */
 export async function runOCRMultiPage(
-  pages: Array<{ id: string; imageDataUrl: string }>,
+  pages: Array<{ id: string; imageDataUrl: string; geometryKey?: string }>,
   options: OcrOptions = {},
   onPageProgress?: (pageIndex: number, result: OcrResult) => void,
 ): Promise<OcrResult[]> {
   const results: OcrResult[] = [];
-  for (let i = 0; i < pages.length; i++) {
-    const result = await runOCR(pages[i].imageDataUrl, options);
-    results.push(result);
-    onPageProgress?.(i, result);
+  let engine: OcrEngine;
+  try {
+    engine = await createOcrEngine(options.lang ?? 'ind+eng');
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    return pages.map(() => ({ text: '', confidence: 0, error }));
+  }
+  try {
+    for (let i = 0; i < pages.length; i++) {
+      const result = await engine.recognize(pages[i].imageDataUrl, { geometryKey: pages[i].geometryKey });
+      results.push(result);
+      onPageProgress?.(i, result);
+    }
+  } finally {
+    await engine.terminate();
   }
   return results;
 }
