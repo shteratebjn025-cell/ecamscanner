@@ -12,26 +12,35 @@ export interface Database {
       documents: {
         Row: {
           id: string;
+          user_id: string | null;
           user_session: string;
           name: string;
           page_count: number;
           thumbnail_url: string | null;
+          storage_mode: string;
+          tags: string[];
           created_at: string;
           updated_at: string;
         };
         Insert: {
           id?: string;
-          user_session: string;
+          user_id?: string | null;
+          user_session?: string;
           name: string;
           page_count: number;
           thumbnail_url?: string | null;
+          storage_mode?: string;
+          tags?: string[];
           created_at?: string;
           updated_at?: string;
         };
         Update: {
+          user_id?: string | null;
           name?: string;
           page_count?: number;
           thumbnail_url?: string | null;
+          storage_mode?: string;
+          tags?: string[];
           updated_at?: string;
         };
       };
@@ -45,6 +54,9 @@ export interface Database {
           rotation: number;
           width: number;
           height: number;
+          ocr_status: string;
+          ocr_text: string;
+          corners_json: string | null;
           created_at: string;
         };
         Insert: {
@@ -56,6 +68,9 @@ export interface Database {
           rotation: number;
           width: number;
           height: number;
+          ocr_status?: string;
+          ocr_text?: string;
+          corners_json?: string | null;
           created_at?: string;
         };
         Update: {
@@ -63,6 +78,9 @@ export interface Database {
           image_url?: string;
           filter?: string;
           rotation?: number;
+          ocr_status?: string;
+          ocr_text?: string;
+          corners_json?: string | null;
         };
       };
     };

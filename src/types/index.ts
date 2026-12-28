@@ -38,6 +38,7 @@ export interface EnhancementSettings {
   shadowReduction: number; // 0 … 100, default 0
   thresholdBlockSize: number; // odd int ≥ 3, default 15
   thresholdC: number;      // default 10
+  autoDeskew?: boolean;    // optional post-warp text-line auto-deskew toggle
 }
 
 export function defaultEnhancementSettings(): EnhancementSettings {
@@ -50,6 +51,7 @@ export function defaultEnhancementSettings(): EnhancementSettings {
     shadowReduction: 0,
     thresholdBlockSize: 15,
     thresholdC: 10,
+    autoDeskew: false,
   };
 }
 

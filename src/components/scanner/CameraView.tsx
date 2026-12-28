@@ -8,7 +8,7 @@
  * this component is pure presentation + interaction.
  */
 
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import {
   X,
   Image as ImageIcon,
@@ -100,7 +100,15 @@ export default function CameraView({
     hasMultipleCameras,
     cameraError,
     autoCaptureEnabled,
+    activeBackend,
   } = state;
+
+  const backendBadge =
+    activeBackend === 'onnx-webgpu'
+      ? { label: 'AI · WebGPU', cls: 'bg-emerald-500/80 text-white' }
+      : activeBackend === 'onnx-wasm'
+        ? { label: 'AI · WASM', cls: 'bg-indigo-500/80 text-white' }
+        : { label: 'OpenCV', cls: 'bg-black/50 text-white/75' };
 
   const label = statusLabel(scanState, stableFrames, stableDurationMs, hint, autoCaptureEnabled);
 
@@ -195,7 +203,7 @@ export default function CameraView({
         <>
           {/* Top bar */}
           <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 pt-safe z-20">
-            <div className="flex items-center gap-3 py-3">
+            <div className="flex items-center gap-2.5 py-3">
               <button
                 onClick={() => { actions.closeCamera(); onClose(); }}
                 className="p-2.5 rounded-full bg-black/50 text-white backdrop-blur-sm"
@@ -203,6 +211,11 @@ export default function CameraView({
               >
                 <X size={22} />
               </button>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[10px] font-semibold tracking-wide backdrop-blur-sm ${backendBadge.cls}`}
+              >
+                {backendBadge.label}
+              </span>
             </div>
 
             <div className="flex items-center gap-2 py-3">

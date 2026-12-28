@@ -1,11 +1,14 @@
 /**
- * Document storage orchestrator — v2.0
+ * Document storage orchestrator — v2.1 (RLS + Anonymous Auth + Private Storage)
  *
  * Default: IndexedDB (offline-first, local).
- * Optional: Supabase sync only when env is configured AND user has not opted out.
+ * Optional: Supabase sync only when env is configured AND explicitly triggered.
  *
- * PRD requirement: images must NEVER be uploaded without explicit user action.
- * Cloud sync is opt-in and only triggers on explicit "Save to Cloud" action.
+ * Security:
+ * - Uses Supabase Auth (`ensureSupabaseUser()` — supports Anonymous Auth seamlessly)
+ *   so every cloud row is bound to `user_id = auth.uid()`.
+ * - Stores private Storage object paths (`{user_id}/...`) in Postgres and resolves
+ *   time-limited Signed URLs (`createSignedUrls` / `createSignedUrl`) when reading.
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -13,14 +16,19 @@ import { v4 as uuidv4 } from 'uuid';
 import type { DocumentRecord, ScannedPage } from '@/types';
 import { normalizeFilterId, defaultEnhancementSettings } from '@/types';
 import * as localDb from './db';
-import { uploadPageImage, uploadThumbnail, getPublicUrl } from './storage-upload';
+import {
+  uploadPageImage,
+  uploadThumbnail,
+  resolveSignedUrlsMap,
+} from './storage-upload';
 
 export function isSupabaseConfigured(): boolean {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
-  return url.length > 0 && !url.includes('your-project-id');
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
+  return url.length > 0 && key.length > 0 && !url.includes('your-project-id');
 }
 
-function getSession(): string {
+function getLegacySession(): string {
   if (typeof window === 'undefined') return 'ssr';
   let session = localStorage.getItem('ecam_session');
   if (!session) {
@@ -33,7 +41,7 @@ function getSession(): string {
 // ─── Save ─────────────────────────────────────────────────────────────────────
 
 /**
- * Save to IndexedDB (always).
+ * Save to IndexedDB (always, works 100% offline).
  * Cloud sync only happens if explicitly requested via saveDocumentToCloud().
  */
 export async function saveDocumentEverywhere(doc: DocumentRecord): Promise<void> {
@@ -41,8 +49,7 @@ export async function saveDocumentEverywhere(doc: DocumentRecord): Promise<void>
 }
 
 /**
- * Explicitly sync a saved document to Supabase.
- * Call only when user explicitly chooses "Save to Cloud" or is logged in and opts in.
+ * Explicitly sync a saved document to Supabase (protected by RLS + private Storage).
  */
 export async function saveDocumentToCloud(doc: DocumentRecord): Promise<void> {
   if (!isSupabaseConfigured()) {
@@ -54,12 +61,12 @@ export async function saveDocumentToCloud(doc: DocumentRecord): Promise<void> {
 // ─── Load ─────────────────────────────────────────────────────────────────────
 
 export async function getAllDocumentsEverywhere(): Promise<DocumentRecord[]> {
-  // Always read local first (fast + works offline)
+  // Always read local IndexedDB first (instant + works offline)
   const local = await localDb.getAllDocuments();
   if (local.length > 0) return local;
 
-  // Fallback: fetch from Supabase only if local is empty
-  if (isSupabaseConfigured()) {
+  // Fallback: fetch authenticated user's documents from Supabase if online & configured
+  if (isSupabaseConfigured() && (typeof navigator === 'undefined' || navigator.onLine)) {
     try {
       return await fetchFromSupabase();
     } catch (err) {
@@ -79,47 +86,52 @@ export {
   updateDocumentOcr,
 } from './db';
 
-// ─── Supabase sync ────────────────────────────────────────────────────────────
+// ─── Supabase sync (RLS `auth.uid() = user_id` + Private Storage paths) ──────
 
 async function syncToSupabase(doc: DocumentRecord): Promise<void> {
-  const { getSupabaseClient } = await import('@/lib/supabase/client');
+  const { getSupabaseClient, ensureSupabaseUser } = await import('@/lib/supabase/client');
+  const user    = await ensureSupabaseUser();
   const sb      = getSupabaseClient() as any;
-  const session = getSession();
+  const session = getLegacySession();
 
-  let thumbnailUrl: string | null = null;
+  // Store private Storage object path (NOT a public URL) in `thumbnail_url`
+  let thumbnailPath: string | null = null;
   if (doc.thumbnail?.startsWith('data:')) {
     try {
-      const p = await uploadThumbnail(doc.id, doc.thumbnail);
-      thumbnailUrl = getPublicUrl('documents', p);
-    } catch { /* continue without thumbnail */ }
+      thumbnailPath = await uploadThumbnail(doc.id, doc.thumbnail);
+    } catch {
+      thumbnailPath = null;
+    }
+  } else if (doc.thumbnail) {
+    thumbnailPath = doc.thumbnail;
   }
 
   const { error: docErr } = await sb.from('documents').upsert({
     id:            doc.id,
+    user_id:       user.id,
     user_session:  session,
     name:          doc.name,
     page_count:    doc.pageCount,
-    thumbnail_url: thumbnailUrl,
+    thumbnail_url: thumbnailPath,
+    storage_mode:  'cloud',
     updated_at:    new Date().toISOString(),
   });
   if (docErr) throw docErr;
 
   for (let i = 0; i < doc.pages.length; i++) {
     const page = doc.pages[i];
-    let imageUrl = page.processedDataUrl;
+    let imagePathOrData = page.processedDataUrl;
 
     if (page.processedDataUrl.startsWith('data:')) {
-      try {
-        const p = await uploadPageImage(doc.id, page.id, page.processedDataUrl);
-        imageUrl = getPublicUrl('documents', p);
-      } catch { /* use data URL as fallback */ }
+      const uploadedPath = await uploadPageImage(doc.id, page.id, page.processedDataUrl);
+      imagePathOrData = uploadedPath;
     }
 
-    await sb.from('document_pages').upsert({
+    const { error: pageErr } = await sb.from('document_pages').upsert({
       id:          page.id,
       document_id: doc.id,
       page_index:  i,
-      image_url:   imageUrl,
+      image_url:   imagePathOrData,
       filter:      page.filter,
       rotation:    page.rotation,
       width:       page.width,
@@ -127,44 +139,70 @@ async function syncToSupabase(doc: DocumentRecord): Promise<void> {
       ocr_status:  page.ocrStatus ?? 'not-started',
       ocr_text:    page.ocrText   ?? '',
     });
+    if (pageErr) throw pageErr;
   }
 }
 
 async function fetchFromSupabase(): Promise<DocumentRecord[]> {
-  const { getSupabaseClient } = await import('@/lib/supabase/client');
-  const sb      = getSupabaseClient() as any;
-  const session = getSession();
+  const { getSupabaseClient, ensureSupabaseUser } = await import('@/lib/supabase/client');
+  const user = await ensureSupabaseUser();
+  const sb   = getSupabaseClient() as any;
 
+  // RLS enforces `auth.uid() = user_id`; explicit filter matches index `documents_user_id_idx`
   const { data, error } = await sb
     .from('documents')
     .select('*, document_pages(*)')
-    .eq('user_session', session)
+    .eq('user_id', user.id)
     .order('created_at', { ascending: false });
 
   if (error) throw error;
-  if (!data) return [];
+  if (!data || (data as any[]).length === 0) return [];
 
-  return (data as any[]).map((d: any): DocumentRecord => ({
-    id:        d.id,
-    name:      d.name,
-    createdAt: new Date(d.created_at).getTime(),
-    updatedAt: new Date(d.updated_at).getTime(),
-    pageCount: d.page_count,
-    thumbnail: d.thumbnail_url ?? '',
-    pages: ((d.document_pages ?? []) as any[])
-      .sort((a: any, b: any) => a.page_index - b.page_index)
-      .map((p: any): ScannedPage => ({
-        id:               p.id,
-        originalDataUrl:  p.image_url,
-        processedDataUrl: p.image_url,
-        cropRegion:       null,
-        filter:           normalizeFilterId(p.filter ?? 'auto'),
-        enhancementSettings: defaultEnhancementSettings(),
-        rotation:         (p.rotation ?? 0) as 0 | 90 | 180 | 270,
-        width:            p.width  ?? 0,
-        height:           p.height ?? 0,
-        ocrStatus:        p.ocr_status ?? 'not-started',
-        ocrText:          p.ocr_text   ?? '',
-      })),
-  }));
+  const rows = data as any[];
+
+  // Collect all private Storage paths across thumbnails & pages and sign them in 1 batch
+  const rawPaths: Array<string | null | undefined> = [];
+  for (const d of rows) {
+    rawPaths.push(d.thumbnail_url);
+    for (const p of (d.document_pages ?? []) as any[]) {
+      rawPaths.push(p.image_url);
+    }
+  }
+
+  const signedMap = await resolveSignedUrlsMap(rawPaths);
+
+  return rows.map((d: any): DocumentRecord => {
+    const signedThumb = d.thumbnail_url
+      ? (signedMap.get(d.thumbnail_url) ?? '')
+      : '';
+
+    return {
+      id:        d.id,
+      name:      d.name,
+      createdAt: new Date(d.created_at).getTime(),
+      updatedAt: new Date(d.updated_at).getTime(),
+      pageCount: d.page_count,
+      thumbnail: signedThumb,
+      pages: ((d.document_pages ?? []) as any[])
+        .sort((a: any, b: any) => a.page_index - b.page_index)
+        .map((p: any): ScannedPage => {
+          const signedImg = p.image_url
+            ? (signedMap.get(p.image_url) ?? '')
+            : '';
+          return {
+            id:                  p.id,
+            originalDataUrl:     signedImg,
+            processedDataUrl:    signedImg,
+            cropRegion:          null,
+            filter:              normalizeFilterId(p.filter ?? 'auto'),
+            enhancementSettings: defaultEnhancementSettings(),
+            rotation:            (p.rotation ?? 0) as 0 | 90 | 180 | 270,
+            width:               p.width  ?? 0,
+            height:              p.height ?? 0,
+            ocrStatus:           p.ocr_status ?? 'not-started',
+            ocrText:             p.ocr_text   ?? '',
+          };
+        }),
+    };
+  });
 }

@@ -59,22 +59,30 @@ export function validateQuadrilateral(
     if (Math.hypot(b.x - a.x, b.y - a.y) < 10) return false;
   }
 
-  // 5. Area must be at least 4% of the frame
+  // 5. Area must be between 5% and 90% of the frame
   const area = quadArea(pts);
-  const minArea = videoW * videoH * 0.04;
-  if (area < minArea) return false;
+  const frameArea = videoW * videoH;
+  if (area < frameArea * 0.05 || area > frameArea * 0.90) return false;
 
-  // 6. Aspect ratio must be sane (not degenerate or extreme)
+  // 6. Aspect ratio & opposite-side perspective foreshortening must be sane
   const topW    = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
   const bottomW = Math.hypot(pts[2].x - pts[3].x, pts[2].y - pts[3].y);
   const leftH   = Math.hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y);
   const rightH  = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
+
+  const widthRatio  = Math.max(topW, bottomW) / Math.max(1, Math.min(topW, bottomW));
+  const heightRatio = Math.max(leftH, rightH) / Math.max(1, Math.min(leftH, rightH));
+  if (widthRatio > 2.8 || heightRatio > 2.8) return false;
+
   const avgW    = (topW + bottomW) / 2;
   const avgH    = (leftH + rightH) / 2;
   const ar = avgW / avgH;
-  if (ar < 0.1 || ar > 10) return false;
+  if (ar < 0.22 || ar > 4.5) return false;
 
-  // 7. No corner is exactly at the frame boundary (not the frame edge itself)
+  // 7. Interior angles must be reasonably close to 90° (within ~48°..132°)
+  if (maxInteriorAngleCosine(pts) > 0.67) return false;
+
+  // 8. No corner is glued to the frame boundary (not the camera viewport edge itself)
   const margin = Math.min(videoW, videoH) * 0.01;
   for (const p of pts) {
     if (p.x < margin || p.y < margin || p.x > videoW - margin || p.y > videoH - margin) {
@@ -83,6 +91,30 @@ export function validateQuadrilateral(
   }
 
   return true;
+}
+
+/**
+ * Maximum |cos(theta)| across the 4 interior angles of a quadrilateral.
+ * Returns 0 for a perfect rectangle (all angles 90°).
+ */
+export function maxInteriorAngleCosine(pts: Point[]): number {
+  let maxCos = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i + n - 1) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+    const v1x = prev.x - curr.x;
+    const v1y = prev.y - curr.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 1e-3 || l2 < 1e-3) return 1;
+    const cos = Math.abs((v1x * v2x + v1y * v2y) / (l1 * l2));
+    if (cos > maxCos) maxCos = cos;
+  }
+  return maxCos;
 }
 
 /**

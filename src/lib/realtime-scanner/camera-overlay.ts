@@ -37,6 +37,21 @@ const CORNER_LENGTH = 28; // px (CSS)
 const LINE_WIDTH    = 3;  // px (CSS)
 const CORNER_WIDTH  = 4;  // px (CSS)
 
+// ─── 60fps Sub-frame Display Interpolation ───────────────────────────────────
+//
+// Detection runs every ~150-200ms (with 3–5 frame EMA in the worker), while
+// drawOverlay runs at 60fps via requestAnimationFrame. Interpolating the mapped
+// canvas points across intermediate RAF frames makes the green quad glide smoothly
+// at 60fps and snaps/resets immediately on drastic jumps or document loss.
+
+let renderedCanvasPts: Array<{ x: number; y: number }> | null = null;
+const DISPLAY_LERP_ALPHA = 0.38;
+const DISPLAY_JUMP_RESET_RATIO = 0.12;
+
+export function resetOverlaySmoothing(): void {
+  renderedCanvasPts = null;
+}
+
 // ─── object-cover mapping ─────────────────────────────────────────────────────
 
 /**
@@ -125,12 +140,16 @@ export function drawOverlay(
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   if (flash) {
+    renderedCanvasPts = null;
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     return;
   }
 
-  if (!quad || status === 'not-found') return;
+  if (!quad || status === 'not-found') {
+    renderedCanvasPts = null;
+    return;
+  }
 
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -149,12 +168,37 @@ export function drawOverlay(
     };
   }
 
-  const pts = [
+  const targetPts = [
     mapPt(quad.topLeft),
     mapPt(quad.topRight),
     mapPt(quad.bottomRight),
     mapPt(quad.bottomLeft),
   ];
+
+  // Smooth 60fps display interpolation with drastic-jump reset
+  const canvasDiag = Math.hypot(canvas.width, canvas.height) || 1;
+  if (!renderedCanvasPts) {
+    renderedCanvasPts = targetPts.map(p => ({ x: p.x, y: p.y }));
+  } else {
+    let maxDisp = 0;
+    for (let i = 0; i < 4; i++) {
+      const d = Math.hypot(
+        targetPts[i].x - renderedCanvasPts[i].x,
+        targetPts[i].y - renderedCanvasPts[i].y,
+      ) / canvasDiag;
+      if (d > maxDisp) maxDisp = d;
+    }
+    if (maxDisp > DISPLAY_JUMP_RESET_RATIO) {
+      renderedCanvasPts = targetPts.map(p => ({ x: p.x, y: p.y }));
+    } else {
+      renderedCanvasPts = renderedCanvasPts.map((prev, i) => ({
+        x: prev.x + DISPLAY_LERP_ALPHA * (targetPts[i].x - prev.x),
+        y: prev.y + DISPLAY_LERP_ALPHA * (targetPts[i].y - prev.y),
+      }));
+    }
+  }
+
+  const pts = renderedCanvasPts;
 
   const style = COLORS[status] ?? COLORS['detecting'];
 

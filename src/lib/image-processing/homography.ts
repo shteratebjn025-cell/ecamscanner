@@ -348,10 +348,21 @@ function warpPerspectiveOpenCV(
   const cvLib = (window as any).cv;
   if (!cvLib || !cvLib.Mat) return null;
 
-  const src = cvLib.imread(srcCanvas);
-  const dst = new cvLib.Mat();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let src: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let dst: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let srcMat: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let dstMat: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let M: any = null;
 
   try {
+    src = cvLib.imread(srcCanvas);
+    dst = new cvLib.Mat();
+
     // Build 4×1 point matrices for getPerspectiveTransform
     // srcPts order: TL, TR, BR, BL
     const srcPointsData = new Float32Array([
@@ -367,10 +378,10 @@ function warpPerspectiveOpenCV(
       0,    dstH,
     ]);
 
-    const srcMat = cvLib.matFromArray(4, 1, cvLib.CV_32FC2, srcPointsData);
-    const dstMat = cvLib.matFromArray(4, 1, cvLib.CV_32FC2, dstPointsData);
+    srcMat = cvLib.matFromArray(4, 1, cvLib.CV_32FC2, srcPointsData);
+    dstMat = cvLib.matFromArray(4, 1, cvLib.CV_32FC2, dstPointsData);
 
-    const M = cvLib.getPerspectiveTransform(srcMat, dstMat);
+    M = cvLib.getPerspectiveTransform(srcMat, dstMat);
     const dsize = new cvLib.Size(dstW, dstH);
     cvLib.warpPerspective(src, dst, M, dsize, cvLib.INTER_LINEAR, cvLib.BORDER_CONSTANT);
 
@@ -378,14 +389,14 @@ function warpPerspectiveOpenCV(
     const outCanvas = document.createElement('canvas');
     outCanvas.width = dstW; outCanvas.height = dstH;
     cvLib.imshow(outCanvas, dst);
-    const result = outCanvas.toDataURL('image/jpeg', 0.93);
-
-    srcMat.delete(); dstMat.delete(); M.delete();
-    return result;
+    return outCanvas.toDataURL('image/jpeg', 0.93);
 
   } finally {
-    src.delete();
-    dst.delete();
+    for (const m of [M, dstMat, srcMat, dst, src]) {
+      if (m) {
+        try { m.delete(); } catch { /* ignore */ }
+      }
+    }
   }
 }
 

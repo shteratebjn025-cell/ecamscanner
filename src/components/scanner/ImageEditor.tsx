@@ -109,6 +109,16 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
     scheduleApply(updated);
   }, [current, scheduleApply]);
 
+  const handleToggleAutoDeskew = useCallback(() => {
+    const nextVal = !current.enhancementSettings.autoDeskew;
+    const updated = {
+      ...current,
+      enhancementSettings: { ...current.enhancementSettings, autoDeskew: nextVal },
+    };
+    setCurrent(updated);
+    scheduleApply(updated);
+  }, [current, scheduleApply]);
+
   const handleResetEnhancement = useCallback(async () => {
     const defaults = defaultEnhancementSettings();
     setProcessing(true);
@@ -170,7 +180,9 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
   const hasNonDefaultSettings = Object.entries(current.enhancementSettings).some(
     ([key, val]) => {
       const defaults = defaultEnhancementSettings();
-      return defaults[key as keyof EnhancementSettings] !== val;
+      const defVal = defaults[key as keyof EnhancementSettings];
+      if (key === 'autoDeskew') return Boolean(val) !== Boolean(defVal);
+      return defVal !== val;
     }
   );
 
@@ -240,6 +252,30 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
                 disabled={!hasNonDefaultSettings || processing}
               >
                 Reset
+              </button>
+            </div>
+            <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-white/10">
+              <div>
+                <p className="text-white/80 text-xs font-medium">Auto-Deskew Ringan</p>
+                <p className="text-white/40 text-[10px]">Luruskan kemiringan baris teks otomatis</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={!!current.enhancementSettings.autoDeskew}
+                onClick={handleToggleAutoDeskew}
+                disabled={processing}
+                className={cn(
+                  'w-10 h-5 rounded-full transition-colors relative flex-shrink-0',
+                  current.enhancementSettings.autoDeskew ? 'bg-teal-500' : 'bg-white/20',
+                )}
+              >
+                <span
+                  className={cn(
+                    'absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform',
+                    current.enhancementSettings.autoDeskew ? 'translate-x-5' : 'translate-x-0',
+                  )}
+                />
               </button>
             </div>
             {SLIDER_DEFS.map(({ key, label, min, max, step }) => {

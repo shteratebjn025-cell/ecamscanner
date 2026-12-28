@@ -12,8 +12,16 @@
  * API is unavailable or the worker fails to initialise.
  */
 
-import type { ScanWorkerIncoming, ScanWorkerOutgoing, RealtimeDetectionResult } from './realtime-scanner.types';
+import type { ScanWorkerIncoming, ScanWorkerOutgoing, RealtimeDetectionResult, DetectionStatus } from './realtime-scanner.types';
 import { detectDocumentFromImageData } from './document-detector';
+import { CornerSmoother } from './stability-detector';
+import {
+  getDetectionMode,
+  saveDetectorStatus,
+  DETECTION_SETTINGS_EVENT,
+  type DetectionMode,
+  type HybridDetectorStatus,
+} from './detection-settings';
 
 type PendingResolve = (result: RealtimeDetectionResult) => void;
 type PendingReject  = (error: Error) => void;
@@ -31,6 +39,17 @@ export class ScannerWorkerBridge {
   private worker: Worker | null = null;
   private ready   = false;
   private pending = new Map<string, PendingJob>();
+  private fallbackSmoother = new CornerSmoother({
+    windowFrames:     4,
+    maxMissedFrames:  3,
+    maxJumpRatio:     0.12,
+    maxAreaJumpRatio: 0.40,
+  });
+  private fallbackLastConf = 0;
+  private fallbackLastStatus: DetectionStatus = 'not-found';
+  private latestStatus: HybridDetectorStatus | null = null;
+  private statusListeners = new Set<(status: HybridDetectorStatus) => void>();
+  private settingsListener: ((e: Event) => void) | null = null;
 
   /**
    * Initialise the worker.  Resolves when the worker signals READY.
@@ -54,6 +73,8 @@ export class ScannerWorkerBridge {
             this.ready = true;
             this.worker?.removeEventListener('message', onReady);
             this.worker?.addEventListener('message', (e) => this.onMessage(e));
+            this.setMode(getDetectionMode());
+            this.bindSettingsSync();
             resolve();
           }
         };
@@ -102,8 +123,8 @@ export class ScannerWorkerBridge {
     originalHeight: number,
   ): Promise<RealtimeDetectionResult> {
     if (!this.worker || !this.ready) {
-      // Synchronous fallback — runs on the main thread
-      return detectDocumentFromImageData(imageData, originalWidth, originalHeight);
+      // Synchronous fallback — runs on the main thread with EMA smoothing
+      return this.runSmoothedFallback(imageData, originalWidth, originalHeight);
     }
 
     const jobId = `job_${++jobCounter}`;
@@ -112,7 +133,7 @@ export class ScannerWorkerBridge {
       const timer = setTimeout(() => {
         // Timed out — fall back synchronously
         this.pending.delete(jobId);
-        const fallback = detectDocumentFromImageData(imageData, originalWidth, originalHeight);
+        const fallback = this.runSmoothedFallback(imageData, originalWidth, originalHeight);
         resolve(fallback);
       }, JOB_TIMEOUT_MS);
 
@@ -133,13 +154,46 @@ export class ScannerWorkerBridge {
         // If transfer fails (e.g. buffer already detached), use main-thread fallback
         clearTimeout(timer);
         this.pending.delete(jobId);
-        resolve(detectDocumentFromImageData(imageData, originalWidth, originalHeight));
+        resolve(this.runSmoothedFallback(imageData, originalWidth, originalHeight));
       }
     });
   }
 
+  /** Update detection mode ('hybrid' | 'opencv') in the active worker. */
+  setMode(mode: DetectionMode): void {
+    this.fallbackSmoother.reset();
+    if (this.worker && this.ready) {
+      const msg: ScanWorkerIncoming = { type: 'SET_MODE', jobId: '', mode };
+      try { this.worker.postMessage(msg); } catch { /* ignore */ }
+    }
+  }
+
+  /** Subscribe to live hybrid detector backend/status updates. */
+  onStatusChange(fn: (status: HybridDetectorStatus) => void): () => void {
+    this.statusListeners.add(fn);
+    if (this.latestStatus) fn(this.latestStatus);
+    return () => { this.statusListeners.delete(fn); };
+  }
+
+  /** Reset the temporal EMA smoothing state (e.g. on camera switch or re-open). */
+  reset(): void {
+    this.fallbackSmoother.reset();
+    this.fallbackLastConf = 0;
+    this.fallbackLastStatus = 'not-found';
+    if (this.worker && this.ready) {
+      const msg: ScanWorkerIncoming = { type: 'RESET', jobId: '' };
+      try { this.worker.postMessage(msg); } catch { /* ignore */ }
+    }
+  }
+
   /** Terminate the worker and free resources. */
   dispose(): void {
+    if (typeof window !== 'undefined' && this.settingsListener) {
+      window.removeEventListener(DETECTION_SETTINGS_EVENT, this.settingsListener);
+      this.settingsListener = null;
+    }
+    this.statusListeners.clear();
+    this.fallbackSmoother.reset();
     this.rejectAllPending(new Error('Worker disposed'));
     if (this.worker) {
       const msg: ScanWorkerIncoming = { type: 'DISPOSE', jobId: '' };
@@ -152,8 +206,55 @@ export class ScannerWorkerBridge {
 
   // ─── Private ───────────────────────────────────────────────────────────────
 
+  private runSmoothedFallback(
+    imageData: ImageData,
+    origW: number,
+    origH: number,
+  ): RealtimeDetectionResult {
+    const raw = detectDocumentFromImageData(imageData, origW, origH);
+    const smoothed = this.fallbackSmoother.update(raw.corners, origW, origH);
+    if (raw.corners && smoothed.corners) {
+      this.fallbackLastConf   = raw.confidence;
+      this.fallbackLastStatus = raw.status;
+      return { ...raw, corners: smoothed.corners, isHeldFrame: false };
+    }
+    if (smoothed.isHeld && smoothed.corners) {
+      return {
+        found:       this.fallbackLastStatus === 'detecting',
+        confidence:  this.fallbackLastConf * 0.85,
+        corners:     smoothed.corners,
+        status:      this.fallbackLastStatus,
+        isHeldFrame: true,
+      };
+    }
+    this.fallbackLastConf = 0;
+    this.fallbackLastStatus = 'not-found';
+    return { found: false, confidence: 0, corners: null, status: 'not-found', isHeldFrame: false };
+  }
+
+  private bindSettingsSync(): void {
+    if (typeof window === 'undefined' || this.settingsListener) return;
+    this.settingsListener = (e: Event) => {
+      const detail = (e as CustomEvent<{ mode?: DetectionMode }>).detail;
+      if (detail?.mode) {
+        this.setMode(detail.mode);
+      }
+    };
+    window.addEventListener(DETECTION_SETTINGS_EVENT, this.settingsListener);
+  }
+
   private onMessage(event: MessageEvent<ScanWorkerOutgoing>): void {
     const msg = event.data;
+
+    if (msg.type === 'STATUS' && msg.status) {
+      this.latestStatus = msg.status;
+      saveDetectorStatus(msg.status);
+      for (const listener of this.statusListeners) {
+        listener(msg.status);
+      }
+      return;
+    }
+
     const job = this.pending.get(msg.jobId);
     if (!job) return;
 

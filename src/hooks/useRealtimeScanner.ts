@@ -25,6 +25,7 @@ import {
 
 import type { CropRegion } from '@/types';
 import type { AutoScanState, DetectionStatus, QualityResult } from '@/lib/realtime-scanner/realtime-scanner.types';
+import type { ActiveDetectorBackend } from '@/lib/realtime-scanner/detection-settings';
 import type { AutoCaptureConfig } from '@/lib/realtime-scanner/auto-capture-controller';
 import type { StabilityConfig } from '@/lib/realtime-scanner/realtime-scanner.types';
 
@@ -36,7 +37,7 @@ import { StabilityDetector } from '@/lib/realtime-scanner/stability-detector';
 import { analyzeQuality } from '@/lib/realtime-scanner/image-quality-analyzer';
 import { AutoCaptureController } from '@/lib/realtime-scanner/auto-capture-controller';
 import { captureFullResolutionFrame } from '@/lib/realtime-scanner/frame-capture';
-import { drawOverlay, syncCanvasSize } from '@/lib/realtime-scanner/camera-overlay';
+import { drawOverlay, syncCanvasSize, resetOverlaySmoothing } from '@/lib/realtime-scanner/camera-overlay';
 import { ScannerWorkerBridge } from '@/lib/realtime-scanner/scanner-worker-bridge';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -70,6 +71,7 @@ export interface RealtimeScannerState {
   hasMultipleCameras: boolean;
   cameraError:     CameraError | null;
   autoCaptureEnabled: boolean;
+  activeBackend:   ActiveDetectorBackend;
 }
 
 export interface RealtimeScannerActions {
@@ -87,21 +89,6 @@ export interface RealtimeScannerActions {
 /** Returns true if at least `intervalMs` have passed since `last`. */
 function shouldDetect(now: number, last: number, intervalMs: number): boolean {
   return now - last >= intervalMs;
-}
-
-/** Exponential moving average on CropRegion corners for overlay smoothing. */
-function emaCorners(
-  prev: CropRegion,
-  next: CropRegion,
-  alpha: number, // 0..1 — higher = more responsive, lower = smoother
-): CropRegion {
-  const lerp = (a: number, b: number) => a + alpha * (b - a);
-  return {
-    topLeft:     { x: lerp(prev.topLeft.x,     next.topLeft.x),     y: lerp(prev.topLeft.y,     next.topLeft.y)     },
-    topRight:    { x: lerp(prev.topRight.x,    next.topRight.x),    y: lerp(prev.topRight.y,    next.topRight.y)    },
-    bottomRight: { x: lerp(prev.bottomRight.x, next.bottomRight.x), y: lerp(prev.bottomRight.y, next.bottomRight.y) },
-    bottomLeft:  { x: lerp(prev.bottomLeft.x,  next.bottomLeft.x),  y: lerp(prev.bottomLeft.y,  next.bottomLeft.y)  },
-  };
 }
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
@@ -136,6 +123,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   const [multiCam,        setMultiCam]        = useState(false);
   const [cameraError,     setCameraError]     = useState<CameraError | null>(null);
   const [autoEnabled,     setAutoEnabled]     = useState(autoCaptureConfig?.enabled ?? true);
+  const [activeBackend,   setActiveBackend]   = useState<ActiveDetectorBackend>('opencv');
 
   // ─── Refs (mutable, shared with RAF loop) ─────────────────────────────────
   const streamRef        = useRef<MediaStream | null>(null);
@@ -163,8 +151,15 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
 
   // ─── Worker init (once) ───────────────────────────────────────────────────
   useEffect(() => {
-    workerBridgeRef.current.init().catch(() => {/* fallback already handled */});
-    return () => { workerBridgeRef.current.dispose(); };
+    const bridge = workerBridgeRef.current;
+    const unsub = bridge.onStatusChange((st) => {
+      if (!unmountedRef.current) setActiveBackend(st.activeBackend);
+    });
+    bridge.init().catch(() => {/* fallback already handled */});
+    return () => {
+      unsub();
+      bridge.dispose();
+    };
   }, []);
 
   // ─── Enumerate cameras (once) ─────────────────────────────────────────────
@@ -223,23 +218,31 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
 
           if (unmountedRef.current) return; // finally will reset detectionRunning
 
-          // 4. Validate quadrilateral
+          // 4. Validate quadrilateral (already smoothed via 3–5 frame EMA in worker)
           const rawCorners = detResult.corners;
+          const isHeld = !!detResult.isHeldFrame;
           const validCorners =
             rawCorners && validateQuadrilateral(rawCorners, vw, vh) ? rawCorners : null;
 
-          // 5. Stability
-          const stability = stabilityRef.current.update(
-            validCorners,
-            detResult.confidence,
-            vw,
-            vh,
-            now,
-          );
+          // 5. Stability (only advance stability run on live non-held detections)
+          const stability = isHeld
+            ? {
+                isStable: false,
+                stableFrames: Math.max(1, stabilityRef.current ? 1 : 0),
+                stableDurationMs: 0,
+              }
+            : stabilityRef.current.update(
+                validCorners,
+                detResult.confidence,
+                vw,
+                vh,
+                now,
+              );
 
           // 6. Build detection status for UI
           let status: DetectionStatus = 'not-found';
-          if (validCorners) {
+          if (validCorners && !isHeld) {
+            noDetectFrames.current = 0;
             if (stability.isStable) {
               status = captureInFlight.current ? 'capturing' : 'ready';
             } else if (stability.stableFrames >= 2) {
@@ -247,28 +250,35 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
             } else {
               status = detResult.status === 'low-confidence' ? 'low-confidence' : 'detecting';
             }
+          } else if (validCorners && isHeld) {
+            // Transient 1–2 frame dropout: preserve previous visual state without blinking
+            noDetectFrames.current++;
+            const prevStatus = lastStatusRef.current;
+            status = prevStatus !== 'not-found' ? prevStatus : 'detecting';
           } else if (detResult.corners && detResult.status === 'low-confidence') {
+            noDetectFrames.current = 0;
             status = 'low-confidence';
-          }
-
-          // Status hysteresis: hold good state for up to 2 missed frames
-          const prevStatus = lastStatusRef.current;
-          const wasGood = prevStatus === 'stabilizing' || prevStatus === 'ready' || prevStatus === 'detecting';
-          if (status === 'not-found' && wasGood && noDetectFrames.current < 3) {
-            status = prevStatus;
+          } else {
+            noDetectFrames.current++;
+            status = 'not-found';
           }
 
           lastStatusRef.current = status;
 
-          // 7. Auto capture gate
+          // 7. Auto capture gate — never auto-trigger on a held/missed frame
+          const liveValid = !!validCorners && !isHeld;
           const shouldCapture = captureCtrlRef.current.evaluate(
-            !!validCorners,
-            detResult.confidence,
+            liveValid,
+            liveValid ? detResult.confidence : 0,
             stability,
             qual,
-            !!validCorners,
+            liveValid,
             now,
           );
+
+          if (detResult.backend) {
+            setActiveBackend(prev => prev !== detResult.backend ? detResult.backend! : prev);
+          }
 
           // 8. Update React state
           const newScanState = captureCtrlRef.current.currentState;
@@ -277,32 +287,21 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
           setCorners(validCorners);
           setConfidence(detResult.confidence);
           setQuality(qual);
-          setStableFrames(stability.stableFrames);
-          setStableDuration(stability.stableDurationMs);
+          if (!isHeld) {
+            setStableFrames(stability.stableFrames);
+            setStableDuration(stability.stableDurationMs);
+          }
           setHint(qual.hint || (validCorners ? '' : 'Arahkan kamera ke dokumen'));
 
-          lastCornersRef.current = validCorners;
-          if (!validCorners && status === 'low-confidence' && detResult.corners) {
-            lastCornersRef.current = detResult.corners;
-          }
-          if (status === 'not-found') {
-            lastCornersRef.current = null;
-          }
+          // Worker's CornerSmoother already applies 3–5 frame EMA + jump/miss resets
+          const activeOverlayCorners =
+            validCorners ??
+            (status === 'low-confidence' && detResult.corners ? detResult.corners : null);
 
-          // EMA smoothing for overlay
-          if (validCorners) {
-            noDetectFrames.current = 0;
-            smoothedCornersRef.current = smoothedCornersRef.current
-              ? emaCorners(smoothedCornersRef.current, validCorners, 0.35)
-              : validCorners;
-          } else if (detResult.corners && detResult.status === 'low-confidence') {
-            noDetectFrames.current = 0;
-            smoothedCornersRef.current = smoothedCornersRef.current
-              ? emaCorners(smoothedCornersRef.current, detResult.corners, 0.25)
-              : detResult.corners;
-          } else {
-            noDetectFrames.current++;
-            if (noDetectFrames.current >= 8) smoothedCornersRef.current = null;
+          lastCornersRef.current = status === 'not-found' ? null : activeOverlayCorners;
+          smoothedCornersRef.current = status === 'not-found' ? null : activeOverlayCorners;
+          if (status === 'not-found') {
+            resetOverlaySmoothing();
           }
 
           // 9. Auto capture trigger
@@ -373,6 +372,11 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     setCorners(null);
     setHint('Membuka kamera...');
     stabilityRef.current.reset();
+    workerBridgeRef.current.reset();
+    resetOverlaySmoothing();
+    smoothedCornersRef.current = null;
+    lastCornersRef.current = null;
+    noDetectFrames.current = 0;
     captureInFlight.current = false;
 
     let result: OpenCameraResult;
@@ -482,7 +486,10 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     captureInFlight.current = false;
     stabilityRef.current.reset();
     captureCtrlRef.current.reset();
+    workerBridgeRef.current.reset();
+    resetOverlaySmoothing();
     smoothedCornersRef.current = null;
+    lastCornersRef.current = null;
     noDetectFrames.current = 0;
     setScanState('searching');
   }, []);
@@ -504,6 +511,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       hasMultipleCameras: multiCam,
       cameraError,
       autoCaptureEnabled: autoEnabled,
+      activeBackend,
     },
     actions: {
       openCamera:        handleOpenCamera,

@@ -1,10 +1,35 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { ChevronLeft, Database, Info, Trash2, ChevronRight, Cloud, CloudOff } from 'lucide-react';
+import { useEffect, useState, useCallback } from 'react';
+import {
+  ChevronLeft,
+  Database,
+  Info,
+  Trash2,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  Cpu,
+  Sparkles,
+  RefreshCw,
+  CheckCircle2,
+} from 'lucide-react';
 import Link from 'next/link';
 import AppShell from '@/components/layout/AppShell';
 import Button from '@/components/ui/Button';
-import { getAllDocumentsEverywhere, deleteDocument, getStorageEstimate, isSupabaseConfigured } from '@/lib/storage/documents';
+import {
+  getAllDocumentsEverywhere,
+  deleteDocument,
+  getStorageEstimate,
+  isSupabaseConfigured,
+} from '@/lib/storage/documents';
+import {
+  getDetectionMode,
+  setDetectionMode,
+  inspectHybridCapabilities,
+  DETECTION_SETTINGS_EVENT,
+  type DetectionMode,
+  type HybridDetectorStatus,
+} from '@/lib/realtime-scanner/detection-settings';
 import { APP_NAME, APP_VERSION } from '@/constants';
 
 export default function SettingsPage() {
@@ -12,17 +37,66 @@ export default function SettingsPage() {
   const [storage, setStorage]     = useState<{ used: number; quota: number } | null>(null);
   const [clearing, setClearing]   = useState(false);
   const [cleared, setCleared]     = useState(false);
+
+  // Hybrid Document Detection state
+  const [detectionMode, setModeState]       = useState<DetectionMode>('hybrid');
+  const [detectorStatus, setDetectorStatus] = useState<HybridDetectorStatus | null>(null);
+  const [checkingEngine, setCheckingEngine] = useState(true);
+
   const supabaseOn = isSupabaseConfigured();
 
+  const refreshEngineStatus = useCallback(async () => {
+    setCheckingEngine(true);
+    try {
+      setModeState(getDetectionMode());
+      const status = await inspectHybridCapabilities();
+      setDetectorStatus(status);
+    } finally {
+      setCheckingEngine(false);
+    }
+  }, []);
+
   useEffect(() => {
+    let active = true;
     async function load() {
-      const docs = await getAllDocumentsEverywhere();
+      const [docs, est, status] = await Promise.all([
+        getAllDocumentsEverywhere(),
+        getStorageEstimate(),
+        inspectHybridCapabilities(),
+      ]);
+      if (!active) return;
       setDocCount(docs.length);
-      const est = await getStorageEstimate();
       setStorage(est);
+      setModeState(getDetectionMode());
+      setDetectorStatus(status);
+      setCheckingEngine(false);
     }
     load();
+
+    const onSettingsSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ mode?: DetectionMode; status?: HybridDetectorStatus }>).detail;
+      if (detail?.mode) setModeState(detail.mode);
+      if (detail?.status) setDetectorStatus(detail.status);
+    };
+    window.addEventListener(DETECTION_SETTINGS_EVENT, onSettingsSync);
+    return () => {
+      active = false;
+      window.removeEventListener(DETECTION_SETTINGS_EVENT, onSettingsSync);
+    };
   }, []);
+
+  async function handleSelectMode(nextMode: DetectionMode) {
+    if (nextMode === detectionMode) return;
+    setModeState(nextMode);
+    setDetectionMode(nextMode);
+    setCheckingEngine(true);
+    try {
+      const status = await inspectHybridCapabilities();
+      setDetectorStatus(status);
+    } finally {
+      setCheckingEngine(false);
+    }
+  }
 
   async function handleClearAll() {
     if (!confirm('Hapus semua dokumen tersimpan? Tindakan ini tidak dapat diurungkan.')) return;
@@ -43,6 +117,62 @@ export default function SettingsPage() {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  const isAiActive =
+    detectorStatus?.modelState === 'active' &&
+    (detectorStatus.activeBackend === 'onnx-webgpu' || detectorStatus.activeBackend === 'onnx-wasm');
+
+  const activeBackendLabel = (() => {
+    if (!detectorStatus) return 'Memeriksa…';
+    switch (detectorStatus.activeBackend) {
+      case 'onnx-webgpu': return 'ONNX Runtime (WebGPU)';
+      case 'onnx-wasm':   return 'ONNX Runtime (WASM)';
+      case 'opencv':      return 'OpenCV.js Adaptive';
+      default:            return 'OpenCV.js / JS Fallback';
+    }
+  })();
+
+  const modelBadge = (() => {
+    if (checkingEngine && !detectorStatus) {
+      return { text: 'Memeriksa…', dot: 'bg-gray-400', pill: 'bg-gray-100 text-gray-600' };
+    }
+    if (!detectorStatus) {
+      return { text: 'Fallback OpenCV', dot: 'bg-blue-500', pill: 'bg-blue-50 text-blue-700' };
+    }
+    switch (detectorStatus.modelState) {
+      case 'active':
+        return {
+          text: detectorStatus.executionProvider === 'webgpu' ? 'Aktif (WebGPU)' : 'Aktif (WASM)',
+          dot:  'bg-emerald-500',
+          pill: 'bg-emerald-50 text-emerald-700',
+        };
+      case 'disabled':
+        return {
+          text: 'Nonaktif (Mode Klasik)',
+          dot:  'bg-gray-400',
+          pill: 'bg-gray-100 text-gray-600',
+        };
+      case 'fallback-slow':
+        return {
+          text: 'Fallback OpenCV (Perangkat Lambat)',
+          dot:  'bg-amber-500',
+          pill: 'bg-amber-50 text-amber-700',
+        };
+      case 'fallback-error':
+        return {
+          text: 'Fallback OpenCV',
+          dot:  'bg-amber-500',
+          pill: 'bg-amber-50 text-amber-700',
+        };
+      case 'not-installed':
+      default:
+        return {
+          text: 'Belum Dipasang · Fallback OpenCV',
+          dot:  'bg-blue-500',
+          pill: 'bg-blue-50 text-blue-700',
+        };
+    }
+  })();
+
   return (
     <AppShell>
       <header className="bg-white border-b border-gray-100 px-4 py-4 safe-area-pt sticky top-0 z-10">
@@ -55,6 +185,143 @@ export default function SettingsPage() {
       </header>
 
       <div className="p-4 space-y-4">
+
+        {/* Hybrid Document Detection section */}
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Cpu size={16} className="text-blue-600" />
+              <h2 className="font-semibold text-gray-900 text-sm">Mesin Deteksi Dokumen</h2>
+            </div>
+            <button
+              type="button"
+              onClick={refreshEngineStatus}
+              disabled={checkingEngine}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 disabled:opacity-50"
+              aria-label="Periksa ulang status WebGPU dan model AI"
+            >
+              <RefreshCw size={13} className={checkingEngine ? 'animate-spin' : ''} />
+              Cek Status
+            </button>
+          </div>
+
+          <div className="p-4 space-y-3">
+            {/* Mode selector cards */}
+            <div className="space-y-2" role="radiogroup" aria-label="Pilih mode deteksi dokumen">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={detectionMode === 'hybrid'}
+                onClick={() => handleSelectMode('hybrid')}
+                className={`w-full text-left rounded-xl p-3.5 border transition-all flex items-start gap-3 ${
+                  detectionMode === 'hybrid'
+                    ? 'border-blue-500 bg-blue-50/60 ring-1 ring-blue-500/30'
+                    : 'border-gray-200 hover:border-gray-300 bg-white'
+                }`}
+              >
+                <div className={`mt-0.5 p-2 rounded-lg ${
+                  detectionMode === 'hybrid' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-500'
+                }`}>
+                  <Sparkles size={16} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-gray-900">
+                      Otomatis (Hybrid AI)
+                    </span>
+                    {detectionMode === 'hybrid' && (
+                      <CheckCircle2 size={16} className="text-blue-600 flex-shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
+                    Gunakan model AI ringan (<code className="text-[11px] bg-black/5 px-1 rounded">onnxruntime-web</code> WebGPU / WASM) bila tersedia di lokal, dan otomatis fallback ke OpenCV.js.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={detectionMode === 'opencv'}
+                onClick={() => handleSelectMode('opencv')}
+                className={`w-full text-left rounded-xl p-3.5 border transition-all flex items-start gap-3 ${
+                  detectionMode === 'opencv'
+                    ? 'border-blue-500 bg-blue-50/60 ring-1 ring-blue-500/30'
+                    : 'border-gray-200 hover:border-gray-300 bg-white'
+                }`}
+              >
+                <div className={`mt-0.5 p-2 rounded-lg ${
+                  detectionMode === 'opencv' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-500'
+                }`}>
+                  <Cpu size={16} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-gray-900">
+                      Klasik (OpenCV)
+                    </span>
+                    {detectionMode === 'opencv' && (
+                      <CheckCircle2 size={16} className="text-blue-600 flex-shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
+                    Gunakan pipeline Adaptive Canny + CIELAB/HSV OpenCV.js secara langsung tanpa memuat model AI.
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            {/* Hardware & Model runtime status indicators */}
+            <div className="rounded-xl bg-gray-50 border border-gray-100 divide-y divide-gray-100 text-xs">
+              <div className="flex items-center justify-between px-3 py-2.5">
+                <span className="text-gray-600">Akselerasi WebGPU</span>
+                {detectorStatus?.webgpuSupported ? (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    Didukung
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-gray-600 bg-gray-200/70 px-2 py-0.5 rounded-full">
+                    <span className="w-1.5 h-1.5 rounded-full bg-gray-400" />
+                    Tidak Tersedia (WASM)
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between px-3 py-2.5 gap-2">
+                <span className="text-gray-600">Status Model AI</span>
+                <span className={`inline-flex items-center gap-1.5 font-semibold px-2 py-0.5 rounded-full ${modelBadge.pill}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${modelBadge.dot}`} />
+                  {modelBadge.text}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between px-3 py-2.5">
+                <span className="text-gray-600">Backend Aktif</span>
+                <span className="font-semibold text-gray-900">
+                  {activeBackendLabel}
+                  {isAiActive && detectorStatus?.avgInferenceMs !== null && (
+                    <span className="text-gray-500 font-normal ml-1">
+                      ({detectorStatus.avgInferenceMs} ms)
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              <div className="px-3 py-2.5 text-gray-500 leading-relaxed">
+                <p>{detectorStatus?.reason ?? 'Memeriksa konfigurasi detektor…'}</p>
+                {detectorStatus?.modelState === 'not-installed' && detectionMode === 'hybrid' && (
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    Aplikasi tidak mengunduh model secara otomatis. Untuk mengaktifkan AI lokal, taruh model ONNX di{' '}
+                    <code className="bg-gray-200/70 text-gray-600 px-1 rounded">/public/models/</code>{' '}
+                    dan set <code className="bg-gray-200/70 text-gray-600 px-1 rounded">&quot;enabled&quot;: true</code> pada{' '}
+                    <code className="bg-gray-200/70 text-gray-600 px-1 rounded">manifest.json</code>.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
 
         {/* Storage section */}
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">

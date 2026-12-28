@@ -18,6 +18,45 @@ export interface PdfGenerateOptions {
   includeOcrLayer?: boolean; // future: embed OCR text layer
 }
 
+// Local PDF.js worker path served from /public/workers/ (offline-ready, zero CDN dependency)
+const LOCAL_PDFJS_WORKER_SRC = '/workers/pdf.worker.min.mjs';
+
+function configurePdfJsWorker(pdfjs: { GlobalWorkerOptions: { workerSrc: string } }): void {
+  if (pdfjs.GlobalWorkerOptions.workerSrc !== LOCAL_PDFJS_WORKER_SRC) {
+    pdfjs.GlobalWorkerOptions.workerSrc = LOCAL_PDFJS_WORKER_SRC;
+  }
+}
+
+async function resolveEmbeddableImage(
+  pdfDoc: PDFDocument,
+  sourceUrl: string,
+): Promise<Awaited<ReturnType<PDFDocument['embedJpg']>> | null> {
+  if (!sourceUrl) return null;
+
+  if (sourceUrl.startsWith('data:')) {
+    const base64   = sourceUrl.split(',')[1];
+    const mimeType = sourceUrl.split(';')[0].split(':')[1];
+    if (mimeType === 'image/png') {
+      return pdfDoc.embedPng(base64);
+    }
+    return pdfDoc.embedJpg(base64);
+  }
+
+  // Support private Signed URLs (https://) or blob: URLs for cloud-restored documents
+  if (sourceUrl.startsWith('http://') || sourceUrl.startsWith('https://') || sourceUrl.startsWith('blob:')) {
+    const res = await fetch(sourceUrl);
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') ?? '';
+    const bytes = await res.arrayBuffer();
+    if (contentType.includes('png')) {
+      return pdfDoc.embedPng(bytes);
+    }
+    return pdfDoc.embedJpg(bytes);
+  }
+
+  return null;
+}
+
 // ─── PDF generation ───────────────────────────────────────────────────────────
 
 export async function generatePdf(options: PdfGenerateOptions): Promise<Uint8Array> {
@@ -26,18 +65,12 @@ export async function generatePdf(options: PdfGenerateOptions): Promise<Uint8Arr
 
   for (const page of pages) {
     const dataUrl = page.processedDataUrl;
-    if (!dataUrl || !dataUrl.startsWith('data:')) continue;
-
-    const base64   = dataUrl.split(',')[1];
-    const mimeType = dataUrl.split(';')[0].split(':')[1];
+    if (!dataUrl) continue;
 
     let image;
     try {
-      if (mimeType === 'image/png') {
-        image = await pdfDoc.embedPng(base64);
-      } else {
-        image = await pdfDoc.embedJpg(base64);
-      }
+      image = await resolveEmbeddableImage(pdfDoc, dataUrl);
+      if (!image) continue;
     } catch {
       // Skip unembeddable page rather than fail the whole document
       continue;
@@ -201,11 +234,7 @@ export async function compressPdf(
   // This requires PDF.js for rendering — if not available, return original.
   try {
     const pdfjs = await import('pdfjs-dist');
-    // Set worker source from CDN — avoids bundler complexity
-    if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-      pdfjs.GlobalWorkerOptions.workerSrc =
-        `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
-    }
+    configurePdfJsWorker(pdfjs);
 
     const loadingTask = pdfjs.getDocument({ data: pdfBytes });
     const pdf         = await loadingTask.promise;
@@ -244,10 +273,7 @@ export async function pdfToImages(
   scale = 2.0,
 ): Promise<string[]> {
   const pdfjs = await import('pdfjs-dist');
-  if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-    pdfjs.GlobalWorkerOptions.workerSrc =
-      `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
-  }
+  configurePdfJsWorker(pdfjs);
 
   const pdf    = await (await pdfjs.getDocument({ data: pdfBytes }).promise);
   const images: string[] = [];

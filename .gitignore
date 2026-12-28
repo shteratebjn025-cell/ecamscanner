@@ -8,15 +8,21 @@ node_modules/
 out/
 build/
 
-# Environment variables — JANGAN pernah commit ini
+# Environment variables — JANGAN pernah commit file env rahasia
 .env
+.env.*
 .env.local
 .env.development.local
 .env.test.local
 .env.production.local
+!.env.example
 
-# SSL certificates — tidak perlu di repo, Vercel pakai HTTPS otomatis
+# SSL / TLS certificates & private keys
 certificates/
+certificates/*-key.pem
+*-key.pem
+*.pem
+*.key
 
 # Debug
 npm-debug.log*

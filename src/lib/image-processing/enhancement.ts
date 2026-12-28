@@ -1,15 +1,23 @@
 /**
- * Image Enhancement Engine — v2.0
+ * Image Enhancement Engine — v3.0
  *
- * Provides: Brightness, Contrast (global + CLAHE-lite), Saturation,
- * Sharpness (unsharp mask), Denoise (box-blur based), Shadow Reduction
- * (illumination estimation + normalization).
- *
- * All operations work on ImageData in a Canvas 2D context.
- * Non-destructive: apply always starts from the geometric-corrected source.
+ * Provides:
+ * - Background Illumination Normalization (Division Normalization):
+ *   Estimates local paper illumination via morphological dilation (to suppress
+ *   foreground text strokes and prevent halos) + median/large-kernel Gaussian blur,
+ *   then divides the original image by the illumination map so phone/hand shadows
+ *   disappear and paper becomes clean white while preserving crisp text edges.
+ *   Uses OpenCV.js WASM (with strict `try/finally` `.delete()`) when ready,
+ *   with an identical O(N) pure-JS separable max-dilate + Gaussian fallback.
+ * - Lightweight Auto-Deskew:
+ *   Detects small residual text-line tilt (±0.3°..±7°) after perspective/homography
+ *   correction via Hough baselines + horizontal projection profile variance, and
+ *   rotates cleanly with replicated paper borders.
+ * - Brightness, Contrast, Saturation, Sharpness (Unsharp Mask), Denoise, CLAHE.
  */
 
 import type { EnhancementSettings } from '@/types';
+import { isOpenCVReadyMainThread } from './opencv-full-detector';
 
 // ─── Public entry point ───────────────────────────────────────────────────────
 
@@ -29,18 +37,23 @@ export function applyEnhancement(
         const canvas = document.createElement('canvas');
         canvas.width  = w;
         canvas.height = h;
-        const ctx = canvas.getContext('2d')!;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
         ctx.drawImage(img, 0, 0);
 
         let imageData = ctx.getImageData(0, 0, w, h);
 
-        // Apply in order: brightness → contrast → saturation → denoise → shadow → sharpen
-        if (settings.brightness !== 0)        imageData = applyBrightness(imageData, settings.brightness);
-        if (settings.contrast   !== 0)        imageData = applyContrast(imageData, settings.contrast);
-        if (settings.saturation !== 0)        imageData = applySaturation(imageData, settings.saturation);
-        if (settings.denoise    > 0)          imageData = applyDenoise(imageData, settings.denoise);
-        if (settings.shadowReduction > 0)     imageData = applyShadowReduction(imageData, w, h, settings.shadowReduction);
-        if (settings.sharpness  > 0)          imageData = applySharpness(imageData, w, h, settings.sharpness);
+        // Optional lightweight Auto-Deskew before tonal adjustments
+        if (settings.autoDeskew) {
+          imageData = autoDeskewImageData(imageData, 7).imageData;
+        }
+
+        // Apply in order: shadow (division normalization) → brightness → contrast → saturation → denoise → sharpen
+        if (settings.shadowReduction > 0) imageData = applyShadowReduction(imageData, settings.shadowReduction);
+        if (settings.brightness !== 0)    imageData = applyBrightness(imageData, settings.brightness);
+        if (settings.contrast   !== 0)    imageData = applyContrast(imageData, settings.contrast);
+        if (settings.saturation !== 0)    imageData = applySaturation(imageData, settings.saturation);
+        if (settings.denoise    > 0)      imageData = applyDenoise(imageData, settings.denoise);
+        if (settings.sharpness  > 0)      imageData = applySharpness(imageData, w, h, settings.sharpness);
 
         ctx.putImageData(imageData, 0, 0);
         resolve(canvas.toDataURL('image/jpeg', 0.93));
@@ -53,12 +66,696 @@ export function applyEnhancement(
   });
 }
 
-// ─── Brightness ───────────────────────────────────────────────────────────────
+// ─── Background Illumination Normalization (Division Normalization) ───────────
+
+export interface DivisionNormalizeOptions {
+  /** Blend factor in [0, 1]. 1.0 = full background whitening, <1 = partial blend. */
+  strength?: number;
+  /**
+   * Normalized values above `whiteKnee` (e.g. 228..236) smoothly snap toward 255
+   * so residual paper grain/shadow texture becomes pure clean white without
+   * clipping anti-aliased text edges. Set to 255 to disable soft knee.
+   */
+  whiteKnee?: number;
+  /**
+   * Relative scale multiplier for the large Gaussian illumination kernel.
+   * Default 1.0 (~18% of min image dimension).
+   */
+  kernelScale?: number;
+  /**
+   * Maximum per-pixel division gain to avoid amplifying sensor noise inside
+   * dark photos or thick black fills. Default 3.8.
+   */
+  maxGain?: number;
+}
 
 /**
- * Adjust brightness. amount: -100..+100.
- * Maps to actual pixel delta: amount/100 * 128.
+ * CamScanner-style Division Illumination Normalization:
+ * 1. Morphological dilation (`max` filter) removes dark ink/text strokes from
+ *    the background model so dense paragraphs do not create bright halos.
+ * 2. Median filter + large-kernel Gaussian blur estimates smooth illumination
+ *    and shadow gradients across the page (also neutralizing warm/cool color casts).
+ * 3. Per-channel division `norm = (src / bg) * 255` flattens uneven lighting
+ *    and removes phone/hand shadows while keeping text strokes sharp.
  */
+export function divisionIlluminationNormalize(
+  src: ImageData,
+  options: DivisionNormalizeOptions = {},
+): ImageData {
+  const w = src.width;
+  const h = src.height;
+  const strength    = Math.max(0, Math.min(1, options.strength ?? 1.0));
+  const whiteKnee   = options.whiteKnee   ?? 230;
+  const kernelScale = options.kernelScale ?? 1.0;
+  const maxGain     = options.maxGain     ?? 3.8;
+
+  if (strength <= 0 || w < 4 || h < 4) {
+    return mkImageData(new Uint8ClampedArray(src.data), w, h);
+  }
+
+  // Estimate 3-channel RGB background illumination map (length = w * h * 3)
+  let bgRGB: Uint8Array | null = null;
+  if (isOpenCVReadyMainThread()) {
+    bgRGB = estimateIlluminationOpenCV(src, kernelScale);
+  }
+  if (!bgRGB) {
+    bgRGB = estimateIlluminationPureJS(src, kernelScale);
+  }
+
+  const srcData = src.data;
+  const out     = new Uint8ClampedArray(srcData.length);
+  const kneeSpan = Math.max(1, 255 - whiteKnee);
+
+  for (let i = 0, p = 0; i < srcData.length; i += 4, p += 3) {
+    for (let c = 0; c < 3; c++) {
+      const orig = srcData[i + c];
+      // Floor background at 24 and cap division gain at maxGain to protect dark areas
+      const bg   = Math.max(24, bgRGB[p + c]);
+      const gain = Math.min(maxGain, 255 / bg);
+      let norm   = orig * gain;
+
+      // Smooth paper-white knee: lifts faint normalized paper grain [whiteKnee..255] -> 255
+      if (norm > whiteKnee && whiteKnee < 255) {
+        const t = Math.min(1, (norm - whiteKnee) / kneeSpan);
+        // Smoothstep curve towards pure white (255)
+        const smooth = t * t * (3 - 2 * t);
+        norm = norm + (255 - norm) * smooth * 0.85;
+      }
+
+      const blended = orig + (norm - orig) * strength;
+      out[i + c] = clamp255(Math.round(blended));
+    }
+    out[i + 3] = srcData[i + 3];
+  }
+
+  return mkImageData(out, w, h);
+}
+
+/**
+ * OpenCV.js WASM illumination estimator:
+ * `RGBA->RGB` → `dilate` (erases dark ink) → downsample (`INTER_AREA`) →
+ * `medianBlur(5)` + large `GaussianBlur` → upsample (`INTER_LINEAR`).
+ * All `cv.Mat` instances are deterministically freed in `try/finally`.
+ */
+function estimateIlluminationOpenCV(
+  src: ImageData,
+  kernelScale: number,
+): Uint8Array | null {
+  if (typeof window === 'undefined') return null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const cvLib = (window as any).cv;
+  if (!cvLib || !cvLib.Mat) return null;
+
+  const w = src.width;
+  const h = src.height;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mats: any[] = [];
+  const track = <T>(m: T): T => {
+    mats.push(m);
+    return m;
+  };
+
+  try {
+    const srcMat = track(cvLib.matFromImageData(src));
+    const rgb    = track(new cvLib.Mat());
+    cvLib.cvtColor(srcMat, rgb, cvLib.COLOR_RGBA2RGB);
+
+    // 1. Morphological dilation erases dark text strokes before blurring
+    const minDim  = Math.min(w, h);
+    let dilateK   = Math.max(7, Math.min(23, Math.round(minDim * 0.014)));
+    if (dilateK % 2 === 0) dilateK++;
+    const kernel  = track(cvLib.getStructuringElement(cvLib.MORPH_RECT, new cvLib.Size(dilateK, dilateK)));
+    const dilated = track(new cvLib.Mat());
+    cvLib.dilate(rgb, dilated, kernel);
+
+    // 2. Downsample to ~256px proxy so median + large Gaussian blur runs in <5ms on mobile
+    const proxyMax = 256;
+    const scale    = Math.min(1, proxyMax / Math.max(w, h));
+    const sw       = Math.max(16, Math.round(w * scale));
+    const sh       = Math.max(16, Math.round(h * scale));
+
+    const small = track(new cvLib.Mat());
+    cvLib.resize(dilated, small, new cvLib.Size(sw, sh), 0, 0, cvLib.INTER_AREA);
+
+    // 3. Median blur suppresses any remaining thick stamps/lines
+    const med = track(new cvLib.Mat());
+    cvLib.medianBlur(small, med, 5);
+
+    // 4. Large-kernel Gaussian blur models smooth background lighting & shadow gradient
+    let gaussK = Math.max(15, Math.round(Math.min(sw, sh) * 0.24 * kernelScale));
+    if (gaussK % 2 === 0) gaussK++;
+    const blurredSmall = track(new cvLib.Mat());
+    cvLib.GaussianBlur(med, blurredSmall, new cvLib.Size(gaussK, gaussK), 0);
+
+    // 5. Smooth bilinear upsample back to full image dimensions
+    const bgFull = track(new cvLib.Mat());
+    cvLib.resize(blurredSmall, bgFull, new cvLib.Size(w, h), 0, 0, cvLib.INTER_LINEAR);
+
+    // Copy WASM heap view into standalone JS Uint8Array before deleting cv.Mat
+    const out = new Uint8Array(w * h * 3);
+    out.set(bgFull.data);
+    return out;
+  } catch (err) {
+    console.warn('[Enhancement] OpenCV illumination estimation failed, falling back:', err);
+    return null;
+  } finally {
+    for (let i = mats.length - 1; i >= 0; i--) {
+      try { mats[i].delete(); } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * Pure-JS equivalent illumination estimator:
+ * Downsamples with local max-pooling (morphological dilation to erase ink) →
+ * separable max-dilate → 3-pass separable box blur (Gaussian approximation) →
+ * bilinear upsample to `(w, h)`.
+ */
+function estimateIlluminationPureJS(
+  src: ImageData,
+  kernelScale: number,
+): Uint8Array {
+  const w = src.width;
+  const h = src.height;
+  const data = src.data;
+
+  // Build downsampled max-pooled grid (~220px max dimension) — acts as fast initial dilation
+  const proxyMax = 220;
+  const step     = Math.max(1, Math.floor(Math.max(w, h) / proxyMax));
+  const sw       = Math.max(4, Math.ceil(w / step));
+  const sh       = Math.max(4, Math.ceil(h / step));
+
+  const chR = new Float32Array(sw * sh);
+  const chG = new Float32Array(sw * sh);
+  const chB = new Float32Array(sw * sh);
+
+  for (let sy = 0; sy < sh; sy++) {
+    const y0 = sy * step;
+    const y1 = Math.min(h, y0 + step);
+    for (let sx = 0; sx < sw; sx++) {
+      const x0 = sx * step;
+      const x1 = Math.min(w, x0 + step);
+      let maxLum = -1;
+      let bestR = 255, bestG = 255, bestB = 255;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const idx = (y * w + x) * 4;
+          const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (lum > maxLum) {
+            maxLum = lum;
+            bestR = r; bestG = g; bestB = b;
+          }
+        }
+      }
+      const si = sy * sw + sx;
+      chR[si] = bestR;
+      chG[si] = bestG;
+      chB[si] = bestB;
+    }
+  }
+
+  // Additional separable max-dilation on proxy to bridge wider ink strokes
+  const dilRadius = Math.max(1, Math.round(Math.min(sw, sh) * 0.018));
+  const dilR = separableMaxDilate(chR, sw, sh, dilRadius);
+  const dilG = separableMaxDilate(chG, sw, sh, dilRadius);
+  const dilB = separableMaxDilate(chB, sw, sh, dilRadius);
+
+  // 3-pass separable box blur ≈ true large-kernel Gaussian blur
+  const blurRadius = Math.max(5, Math.round(Math.min(sw, sh) * 0.10 * kernelScale));
+  const bgSmallR = gaussianApproxGray(dilR, sw, sh, blurRadius);
+  const bgSmallG = gaussianApproxGray(dilG, sw, sh, blurRadius);
+  const bgSmallB = gaussianApproxGray(dilB, sw, sh, blurRadius);
+
+  // Bilinear upsample back to (w, h)
+  const out = new Uint8Array(w * h * 3);
+  const xRatio = sw > 1 ? (sw - 1) / Math.max(1, w - 1) : 0;
+  const yRatio = sh > 1 ? (sh - 1) / Math.max(1, h - 1) : 0;
+
+  for (let y = 0; y < h; y++) {
+    const gy = y * yRatio;
+    const y0 = Math.floor(gy);
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const fy = gy - y0;
+    const wy0 = 1 - fy;
+
+    for (let x = 0; x < w; x++) {
+      const gx = x * xRatio;
+      const x0 = Math.floor(gx);
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const fx = gx - x0;
+      const wx0 = 1 - fx;
+
+      const i00 = y0 * sw + x0;
+      const i10 = y0 * sw + x1;
+      const i01 = y1 * sw + x0;
+      const i11 = y1 * sw + x1;
+
+      const w00 = wx0 * wy0;
+      const w10 = fx  * wy0;
+      const w01 = wx0 * fy;
+      const w11 = fx  * fy;
+
+      const dstIdx = (y * w + x) * 3;
+      out[dstIdx    ] = clamp255(Math.round(bgSmallR[i00] * w00 + bgSmallR[i10] * w10 + bgSmallR[i01] * w01 + bgSmallR[i11] * w11));
+      out[dstIdx + 1] = clamp255(Math.round(bgSmallG[i00] * w00 + bgSmallG[i10] * w10 + bgSmallG[i01] * w01 + bgSmallG[i11] * w11));
+      out[dstIdx + 2] = clamp255(Math.round(bgSmallB[i00] * w00 + bgSmallB[i10] * w10 + bgSmallB[i01] * w01 + bgSmallB[i11] * w11));
+    }
+  }
+
+  return out;
+}
+
+function separableMaxDilate(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const tmp = new Float32Array(w * h);
+  const dst = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let mx = src[row + x];
+      const x0 = Math.max(0, x - r), x1 = Math.min(w - 1, x + r);
+      for (let nx = x0; nx <= x1; nx++) {
+        if (src[row + nx] > mx) mx = src[row + nx];
+      }
+      tmp[row + x] = mx;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      let mx = tmp[y * w + x];
+      const y0 = Math.max(0, y - r), y1 = Math.min(h - 1, y + r);
+      for (let ny = y0; ny <= y1; ny++) {
+        if (tmp[ny * w + x] > mx) mx = tmp[ny * w + x];
+      }
+      dst[y * w + x] = mx;
+    }
+  }
+  return dst;
+}
+
+function gaussianApproxGray(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const pass1 = fastBoxBlurGray(src,   w, h, r);
+  const pass2 = fastBoxBlurGray(pass1, w, h, r);
+  return fastBoxBlurGray(pass2, w, h, r);
+}
+
+// ─── Lightweight Auto-Deskew (Post-Homography Residual Tilt Correction) ──────
+
+/**
+ * Estimate residual text-line skew angle in degrees (`[-maxAngleDeg, +maxAngleDeg]`).
+ * Returns `0` if the document is already level (`|angle| < 0.30°`) or lacks
+ * clear horizontal text-line structure (so photos/drawings are never rotated falsely).
+ */
+export function estimateDocumentSkewAngle(
+  src: ImageData,
+  maxAngleDeg = 7,
+): number {
+  const w = src.width;
+  const h = src.height;
+  if (w < 64 || h < 64) return 0;
+
+  // Try OpenCV HoughLinesP + Projection cross-check when OpenCV is loaded
+  let houghAngle: number | null = null;
+  if (isOpenCVReadyMainThread()) {
+    houghAngle = estimateSkewOpenCV(src, maxAngleDeg);
+  }
+
+  // Fast vertical-gradient Horizontal Projection Profile Variance maximization
+  const projResult = estimateSkewProjectionProfile(src, maxAngleDeg);
+
+  if (houghAngle !== null && projResult.confident) {
+    // If both agree closely, blend; otherwise trust projection profile on text blocks
+    if (Math.abs(houghAngle - projResult.angleDeg) <= 1.2) {
+      const avg = 0.5 * houghAngle + 0.5 * projResult.angleDeg;
+      return Math.abs(avg) >= 0.30 ? avg : 0;
+    }
+    return Math.abs(projResult.angleDeg) >= 0.30 ? projResult.angleDeg : 0;
+  }
+
+  if (projResult.confident && Math.abs(projResult.angleDeg) >= 0.30) {
+    return projResult.angleDeg;
+  }
+
+  if (houghAngle !== null && Math.abs(houghAngle) >= 0.35) {
+    return houghAngle;
+  }
+
+  return 0;
+}
+
+function estimateSkewOpenCV(src: ImageData, maxAngleDeg: number): number | null {
+  if (typeof window === 'undefined') return null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const cvLib = (window as any).cv;
+  if (!cvLib || !cvLib.Mat || typeof cvLib.HoughLinesP !== 'function') return null;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mats: any[] = [];
+  const track = <T>(m: T): T => {
+    mats.push(m);
+    return m;
+  };
+
+  try {
+    const full = track(cvLib.matFromImageData(src));
+    // Inset 10% border so outer page crop edges do not bias text-line skew
+    const mx = Math.floor(src.width * 0.10);
+    const my = Math.floor(src.height * 0.10);
+    const rw = src.width - mx * 2;
+    const rh = src.height - my * 2;
+    if (rw < 48 || rh < 48) return null;
+
+    const roi = track(full.roi(new cvLib.Rect(mx, my, rw, rh)));
+    const scale = Math.min(1, 560 / Math.max(rw, rh));
+    const pw = Math.max(48, Math.round(rw * scale));
+    const ph = Math.max(48, Math.round(rh * scale));
+
+    const small = track(new cvLib.Mat());
+    cvLib.resize(roi, small, new cvLib.Size(pw, ph), 0, 0, cvLib.INTER_AREA);
+
+    const gray = track(new cvLib.Mat());
+    cvLib.cvtColor(small, gray, cvLib.COLOR_RGBA2GRAY);
+
+    const blurred = track(new cvLib.Mat());
+    cvLib.GaussianBlur(gray, blurred, new cvLib.Size(3, 3), 0);
+
+    const edges = track(new cvLib.Mat());
+    cvLib.Canny(blurred, edges, 50, 150);
+
+    // Connect characters along horizontal baselines slightly to aid line detection
+    const horizKernel = track(cvLib.getStructuringElement(cvLib.MORPH_RECT, new cvLib.Size(9, 1)));
+    const closedEdges = track(new cvLib.Mat());
+    cvLib.morphologyEx(edges, closedEdges, cvLib.MORPH_CLOSE, horizKernel);
+
+    const lines = track(new cvLib.Mat());
+    const minLineLen = Math.max(24, Math.round(pw * 0.14));
+    const maxLineGap = Math.max(8, Math.round(pw * 0.04));
+    cvLib.HoughLinesP(closedEdges, lines, 1, Math.PI / 720, 40, minLineLen, maxLineGap);
+
+    const samples: Array<{ angle: number; weight: number }> = [];
+    let totalWeight = 0;
+
+    for (let i = 0; i < lines.rows; i++) {
+      const x1 = lines.intAt(i, 0);
+      const y1 = lines.intAt(i, 1);
+      const x2 = lines.intAt(i, 2);
+      const y2 = lines.intAt(i, 3);
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      if (len < minLineLen) continue;
+
+      const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+      if (Math.abs(angle) <= maxAngleDeg) {
+        samples.push({ angle, weight: len });
+        totalWeight += len;
+      }
+    }
+
+    if (samples.length < 6 || totalWeight < pw * 1.2) return null;
+
+    // Length-weighted median angle (robust to diagonal signature/stamp outliers)
+    samples.sort((a, b) => a.angle - b.angle);
+    let acc = 0;
+    let medianAngle = 0;
+    for (const s of samples) {
+      acc += s.weight;
+      if (acc >= totalWeight * 0.5) {
+        medianAngle = s.angle;
+        break;
+      }
+    }
+
+    // Check angular concentration (weighted MAD <= 1.8°)
+    let madSum = 0;
+    for (const s of samples) {
+      madSum += Math.abs(s.angle - medianAngle) * s.weight;
+    }
+    const weightedMad = madSum / totalWeight;
+    if (weightedMad > 1.8) return null;
+
+    return medianAngle;
+  } catch {
+    return null;
+  } finally {
+    for (let i = mats.length - 1; i >= 0; i--) {
+      try { mats[i].delete(); } catch { /* ignore */ }
+    }
+  }
+}
+
+function estimateSkewProjectionProfile(
+  src: ImageData,
+  maxAngleDeg: number,
+): { angleDeg: number; confident: boolean } {
+  const w = src.width;
+  const h = src.height;
+  const data = src.data;
+
+  // Inner 80% region downsampled to ~340px max side
+  const mx = Math.floor(w * 0.10);
+  const my = Math.floor(h * 0.10);
+  const rw = w - mx * 2;
+  const rh = h - my * 2;
+  const step = Math.max(1, Math.floor(Math.max(rw, rh) / 340));
+  const pw = Math.floor(rw / step);
+  const ph = Math.floor(rh / step);
+  if (pw < 40 || ph < 40) return { angleDeg: 0, confident: false };
+
+  const gray = new Float32Array(pw * ph);
+  for (let y = 0; y < ph; y++) {
+    const sy = my + y * step;
+    for (let x = 0; x < pw; x++) {
+      const sx = mx + x * step;
+      const idx = (sy * w + sx) * 4;
+      gray[y * pw + x] = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    }
+  }
+
+  // Vertical gradient emphasizes horizontal text baselines and line spacing
+  const gradY = new Float32Array(pw * ph);
+  let activeEdges = 0;
+  for (let y = 1; y < ph - 1; y++) {
+    for (let x = 1; x < pw - 1; x++) {
+      const g = Math.abs(gray[(y + 1) * pw + x] - gray[(y - 1) * pw + x]);
+      if (g > 18) {
+        gradY[y * pw + x] = g;
+        activeEdges++;
+      }
+    }
+  }
+
+  // Reject nearly blank pages
+  if (activeEdges < pw * ph * 0.008) {
+    return { angleDeg: 0, confident: false };
+  }
+
+  const cx = pw * 0.5;
+  const profile = new Float64Array(ph);
+
+  const scoreAngle = (deg: number): number => {
+    profile.fill(0);
+    const tan = Math.tan((deg * Math.PI) / 180);
+    for (let y = 1; y < ph - 1; y++) {
+      const rowOff = y * pw;
+      for (let x = 1; x < pw - 1; x++) {
+        const v = gradY[rowOff + x];
+        if (v === 0) continue;
+        // Project along candidate baseline slope dy/dx = tan(deg)
+        const projY = Math.round(y - (x - cx) * tan);
+        if (projY >= 0 && projY < ph) {
+          profile[projY] += v;
+        }
+      }
+    }
+    let mean = 0;
+    for (let y = 0; y < ph; y++) mean += profile[y];
+    mean /= ph;
+    let variance = 0;
+    for (let y = 0; y < ph; y++) {
+      const d = profile[y] - mean;
+      variance += d * d;
+    }
+    return variance / ph;
+  };
+
+  const zeroScore = scoreAngle(0);
+  if (zeroScore <= 1e-3) return { angleDeg: 0, confident: false };
+
+  // Coarse search at 0.5° step
+  let bestAngle = 0;
+  let bestScore = zeroScore;
+  for (let a = -maxAngleDeg; a <= maxAngleDeg; a += 0.5) {
+    const s = scoreAngle(a);
+    if (s > bestScore) {
+      bestScore = s;
+      bestAngle = a;
+    }
+  }
+
+  // Fine search around coarse peak at 0.1° step
+  const fineStart = Math.max(-maxAngleDeg, bestAngle - 0.5);
+  const fineEnd   = Math.min(maxAngleDeg,  bestAngle + 0.5);
+  for (let a = fineStart; a <= fineEnd + 1e-6; a += 0.1) {
+    const rounded = Math.round(a * 10) / 10;
+    const s = scoreAngle(rounded);
+    if (s > bestScore) {
+      bestScore = s;
+      bestAngle = rounded;
+    }
+  }
+
+  // Require meaningful peak sharpness over 0° (>6% higher projection variance)
+  const confident = bestScore > zeroScore * 1.06;
+  return { angleDeg: confident ? bestAngle : 0, confident };
+}
+
+/**
+ * Rotate `ImageData` by `-skewAngleDeg` to level tilted text lines, filling
+ * micro-borders seamlessly via OpenCV `BORDER_REPLICATE` (or edge-paper fill
+ * in Canvas 2D fallback).
+ */
+export function deskewImageData(src: ImageData, skewAngleDeg: number): ImageData {
+  if (Math.abs(skewAngleDeg) < 0.30) return src;
+
+  const w = src.width;
+  const h = src.height;
+
+  // Path 1: OpenCV.js warpAffine with BORDER_REPLICATE (no corner triangles)
+  if (isOpenCVReadyMainThread() && typeof window !== 'undefined') {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const cvLib = (window as any).cv;
+    if (cvLib && cvLib.Mat && typeof cvLib.getRotationMatrix2D === 'function') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const mats: any[] = [];
+      const track = <T>(m: T): T => {
+        mats.push(m);
+        return m;
+      };
+      try {
+        const srcMat = track(cvLib.matFromImageData(src));
+        const dstMat = track(new cvLib.Mat());
+        // Note: In image coordinates (y down), lines tilted by +skewAngleDeg
+        // (downward left-to-right) are leveled by rotating counter-clockwise (+skewAngleDeg
+        // in OpenCV's getRotationMatrix2D convention where positive angle = CCW!).
+        const center = new cvLib.Point(w / 2, h / 2);
+        const M = track(cvLib.getRotationMatrix2D(center, skewAngleDeg, 1.0));
+        cvLib.warpAffine(
+          srcMat,
+          dstMat,
+          M,
+          new cvLib.Size(w, h),
+          cvLib.INTER_LINEAR,
+          cvLib.BORDER_REPLICATE,
+          new cvLib.Scalar(),
+        );
+        const out = new Uint8ClampedArray(w * h * 4);
+        out.set(dstMat.data);
+        return mkImageData(out, w, h);
+      } catch (err) {
+        console.warn('[AutoDeskew] OpenCV warpAffine failed, falling back to Canvas:', err);
+      } finally {
+        for (let i = mats.length - 1; i >= 0; i--) {
+          try { mats[i].delete(); } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
+  // Path 2: Pure Canvas 2D fallback with paper-background fill + slight zoom
+  if (typeof document === 'undefined') return src;
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  srcCanvas.getContext('2d')!.putImageData(src, 0, 0);
+
+  const dstCanvas = document.createElement('canvas');
+  dstCanvas.width = w;
+  dstCanvas.height = h;
+  const ctx = dstCanvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const rad = (-skewAngleDeg * Math.PI) / 180;
+  // Slight scale factor (<= ~1.03 for small angles) avoids corner triangles cleanly
+  const absSin = Math.abs(Math.sin(rad));
+  const absCos = Math.abs(Math.cos(rad));
+  const zoom = Math.min(1.04, Math.max((w * absCos + h * absSin) / w, (w * absSin + h * absCos) / h));
+
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(rad);
+  ctx.scale(zoom, zoom);
+  ctx.drawImage(srcCanvas, -w / 2, -h / 2);
+  ctx.restore();
+
+  return ctx.getImageData(0, 0, w, h);
+}
+
+/**
+ * Automatically estimate and correct minor residual text tilt (`±0.3°..±maxAngleDeg`)
+ * on an `ImageData` buffer.
+ */
+export function autoDeskewImageData(
+  src: ImageData,
+  maxAngleDeg = 7,
+): { imageData: ImageData; angleDeg: number } {
+  const angleDeg = estimateDocumentSkewAngle(src, maxAngleDeg);
+  if (Math.abs(angleDeg) < 0.30) {
+    return { imageData: src, angleDeg: 0 };
+  }
+  return {
+    imageData: deskewImageData(src, angleDeg),
+    angleDeg,
+  };
+}
+
+/**
+ * Automatically estimate and correct minor residual text tilt on a data URL image
+ * (called right after perspective/homography warp when Auto-Deskew is enabled).
+ */
+export function autoDeskewDataUrl(
+  imageDataUrl: string,
+  maxAngleDeg = 7,
+): Promise<{ dataUrl: string; angleDeg: number }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+        ctx.drawImage(img, 0, 0);
+
+        const srcData = ctx.getImageData(0, 0, w, h);
+        const { imageData, angleDeg } = autoDeskewImageData(srcData, maxAngleDeg);
+        if (angleDeg === 0) {
+          resolve({ dataUrl: imageDataUrl, angleDeg: 0 });
+          return;
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+        resolve({
+          dataUrl: canvas.toDataURL('image/jpeg', 0.94),
+          angleDeg,
+        });
+      } catch {
+        resolve({ dataUrl: imageDataUrl, angleDeg: 0 });
+      }
+    };
+    img.onerror = () => resolve({ dataUrl: imageDataUrl, angleDeg: 0 });
+    img.src = imageDataUrl;
+  });
+}
+
+// ─── Brightness ───────────────────────────────────────────────────────────────
+
 function applyBrightness(src: ImageData, amount: number): ImageData {
   const delta = Math.round((amount / 100) * 128);
   const data  = new Uint8ClampedArray(src.data.buffer.slice(0));
@@ -72,10 +769,6 @@ function applyBrightness(src: ImageData, amount: number): ImageData {
 
 // ─── Contrast ─────────────────────────────────────────────────────────────────
 
-/**
- * S-curve contrast. amount: -100..+100.
- * amount > 0 = more contrast; amount < 0 = less.
- */
 function applyContrast(src: ImageData, amount: number): ImageData {
   const factor = (259 * (amount + 255)) / (255 * (259 - amount));
   const lut = new Uint8Array(256);
@@ -93,11 +786,6 @@ function applyContrast(src: ImageData, amount: number): ImageData {
 
 // ─── Saturation ───────────────────────────────────────────────────────────────
 
-/**
- * Adjust color saturation. amount: -100..+100.
- * amount = -100: fully desaturated (grayscale).
- * amount = 0: no change. amount = +100: doubled saturation.
- */
 function applySaturation(src: ImageData, amount: number): ImageData {
   const factor = 1 + amount / 100;
   const data   = new Uint8ClampedArray(src.data);
@@ -113,13 +801,7 @@ function applySaturation(src: ImageData, amount: number): ImageData {
 
 // ─── Denoise (box-blur based fast path) ──────────────────────────────────────
 
-/**
- * Conservative denoise via box blur at small radius.
- * amount: 0..100. Maps to blur radius 0..4.
- * Default conservative to preserve thin text.
- */
 function applyDenoise(src: ImageData, amount: number): ImageData {
-  // Radius 1..3 (never blur more than 3px to protect fine text)
   const radius = Math.max(1, Math.min(3, Math.round((amount / 100) * 3)));
   const data   = boxBlurRGB(src.data, src.width, src.height, radius);
   return mkImageData(data, src.width, src.height);
@@ -133,14 +815,12 @@ function boxBlurRGB(
   const tmp = new Float32Array(w * h * 3);
   const out = new Uint8ClampedArray(src.length);
 
-  // Unpack RGB
   for (let i = 0; i < w * h; i++) {
     tmp[i*3  ] = src[i*4  ];
     tmp[i*3+1] = src[i*4+1];
     tmp[i*3+2] = src[i*4+2];
   }
 
-  // Horizontal pass
   const hbuf = new Float32Array(w * h * 3);
   for (let y = 0; y < h; y++) {
     for (let c = 0; c < 3; c++) {
@@ -153,7 +833,6 @@ function boxBlurRGB(
     }
   }
 
-  // Vertical pass
   for (let x = 0; x < w; x++) {
     for (let c = 0; c < 3; c++) {
       let sum = 0, count = 0;
@@ -168,37 +847,29 @@ function boxBlurRGB(
     }
   }
 
-  // Restore alpha
   for (let i = 0; i < w * h; i++) out[i*4+3] = src[i*4+3];
   return out;
 }
 
 // ─── Sharpness (Unsharp Mask) ─────────────────────────────────────────────────
 
-/**
- * Unsharp masking. amount: 0..100.
- * Uses Gaussian blur approximation then high-frequency boost.
- * amount=50 → moderate sharpening; amount=100 → strong.
- * Never halo-boost beyond threshold to protect thin text.
- */
 function applySharpness(
   src: ImageData,
   w: number,
   h: number,
   amount: number,
 ): ImageData {
-  const strength = (amount / 100) * 1.5; // 0..1.5
-  const radius   = 1; // 1px blur for sharpness base
+  const strength = (amount / 100) * 1.5;
+  const radius   = 1;
 
   const blurred = boxBlurRGB(src.data, w, h, radius);
   const data    = new Uint8ClampedArray(src.data);
 
   for (let i = 0; i < data.length; i += 4) {
     for (let c = 0; c < 3; c++) {
-      const orig   = data[i+c];
-      const blur   = blurred[i+c];
-      const diff   = orig - blur;
-      // Threshold: don't sharpen very low-contrast areas (noise protection)
+      const orig = data[i+c];
+      const blur = blurred[i+c];
+      const diff = orig - blur;
       if (Math.abs(diff) > 2) {
         data[i+c] = clamp255(Math.round(orig + strength * diff));
       }
@@ -207,65 +878,22 @@ function applySharpness(
   return mkImageData(data, w, h);
 }
 
-// ─── Shadow Reduction ─────────────────────────────────────────────────────────
+// ─── Shadow Reduction (Division Illumination Normalization) ───────────────────
 
-/**
- * Illumination estimation + normalization.
- *
- * Algorithm (classical):
- * 1. Convert to Lab-like space (use luminance only)
- * 2. Estimate illumination background via heavy box blur (large radius)
- * 3. Normalize luminance: out = (in / illumination) * target_mean
- * 4. Clamp to [0, 255]
- *
- * amount: 0..100. Higher = more aggressive shadow removal.
- */
 function applyShadowReduction(
   src: ImageData,
-  w: number,
-  h: number,
   amount: number,
 ): ImageData {
-  const intensity = amount / 100; // 0..1
-  const data      = new Uint8ClampedArray(src.data);
-
-  // Extract luminance
-  const lum = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    lum[i] = 0.299*data[i*4] + 0.587*data[i*4+1] + 0.114*data[i*4+2];
-  }
-
-  // Blur radius proportional to image size (large scale = illumination estimate)
-  const blurRadius = Math.max(10, Math.round(Math.min(w, h) * 0.08));
-  const illum      = fastBoxBlurGray(lum, w, h, blurRadius);
-
-  // Compute mean illumination for target scaling
-  let meanIllum = 0;
-  for (let i = 0; i < illum.length; i++) meanIllum += illum[i];
-  meanIllum /= illum.length;
-  if (meanIllum < 1) meanIllum = 1;
-
-  // Apply normalization blended with original (amount controls blend)
-  for (let i = 0; i < w * h; i++) {
-    const illumVal = Math.max(1, illum[i]);
-    const scale    = meanIllum / illumVal;
-
-    // Blend: 0% amount = no change, 100% amount = full normalization
-    const blendScale = 1 + (scale - 1) * intensity;
-
-    const r = clamp255(Math.round(data[i*4  ] * blendScale));
-    const g = clamp255(Math.round(data[i*4+1] * blendScale));
-    const b = clamp255(Math.round(data[i*4+2] * blendScale));
-
-    data[i*4  ] = r;
-    data[i*4+1] = g;
-    data[i*4+2] = b;
-  }
-
-  return mkImageData(data, w, h);
+  const intensity = Math.max(0, Math.min(1, amount / 100));
+  return divisionIlluminationNormalize(src, {
+    strength:    intensity,
+    whiteKnee:   232,
+    kernelScale: 1.1,
+    maxGain:     3.8,
+  });
 }
 
-/** Fast single-channel box blur for large kernels via integral image */
+/** Fast single-channel box blur */
 function fastBoxBlurGray(
   src: Float32Array,
   w: number,
@@ -275,25 +903,25 @@ function fastBoxBlurGray(
   const dst = new Float32Array(w * h);
   const tmp = new Float32Array(w * h);
 
-  // Horizontal
   for (let y = 0; y < h; y++) {
-    let sum = 0;
-    for (let x = 0; x < w; x++) {
-      sum += src[y*w+x];
-      if (x > r*2) sum -= src[y*w + x - r*2 - 1];
-      const cnt = Math.min(x+1, r*2+1, w-x+r);
-      tmp[y*w+x] = sum / cnt;
+    let sum = 0, cnt = 0;
+    for (let x = 0; x < w + r; x++) {
+      if (x < w) { sum += src[y * w + x]; cnt++; }
+      const rem = x - r * 2 - 1;
+      if (rem >= 0 && rem < w) { sum -= src[y * w + rem]; cnt--; }
+      const wx = x - r;
+      if (wx >= 0 && wx < w) tmp[y * w + wx] = sum / cnt;
     }
   }
 
-  // Vertical
   for (let x = 0; x < w; x++) {
-    let sum = 0;
-    for (let y = 0; y < h; y++) {
-      sum += tmp[y*w+x];
-      if (y > r*2) sum -= tmp[(y-r*2-1)*w+x];
-      const cnt = Math.min(y+1, r*2+1, h-y+r);
-      dst[y*w+x] = sum / cnt;
+    let sum = 0, cnt = 0;
+    for (let y = 0; y < h + r; y++) {
+      if (y < h) { sum += tmp[y * w + x]; cnt++; }
+      const rem = y - r * 2 - 1;
+      if (rem >= 0 && rem < h) { sum -= tmp[rem * w + x]; cnt--; }
+      const wy = y - r;
+      if (wy >= 0 && wy < h) dst[wy * w + x] = sum / cnt;
     }
   }
 
@@ -302,13 +930,6 @@ function fastBoxBlurGray(
 
 // ─── CLAHE-lite: Local contrast enhancement ───────────────────────────────────
 
-/**
- * Contrast Limited Adaptive Histogram Equalization — simplified tile-based.
- * Operates on luminance only, preserves color.
- *
- * clipLimit: controls contrast amplification (PRD default: 2.0)
- * tileSize: tile grid size (PRD default: 8×8)
- */
 export function applyCLAHE(
   src: ImageData,
   clipLimit = 2.0,
@@ -321,7 +942,6 @@ export function applyCLAHE(
   const tileW = Math.ceil(w / tileCols);
   const tileH = Math.ceil(h / tileRows);
 
-  // Build per-tile equalized LUT
   const luts: Uint8Array[][] = Array.from({ length: tileRows }, () =>
     Array.from({ length: tileCols }, () => new Uint8Array(256)),
   );
@@ -343,7 +963,6 @@ export function applyCLAHE(
         }
       }
 
-      // Clip histogram
       const clip = (clipLimit * count) / 256;
       let excess = 0;
       for (let i = 0; i < 256; i++) {
@@ -352,7 +971,6 @@ export function applyCLAHE(
       const redistribute = excess / 256;
       for (let i = 0; i < 256; i++) hist[i] += redistribute;
 
-      // CDF → LUT
       let cdf = 0;
       for (let i = 0; i < 256; i++) {
         cdf += hist[i];
@@ -361,13 +979,11 @@ export function applyCLAHE(
     }
   }
 
-  // Bilinear interpolation between tiles
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = (y*w+x)*4;
       const lum = Math.round(0.299*data[i] + 0.587*data[i+1] + 0.114*data[i+2]);
 
-      // Find surrounding tiles
       const tcf = (x / w) * tileCols - 0.5;
       const trf = (y / h) * tileRows - 0.5;
       const tc0 = Math.max(0, Math.floor(tcf));
@@ -381,10 +997,9 @@ export function applyCLAHE(
       const v01 = luts[tr1][tc0][lum];
       const v11 = luts[tr1][tc1][lum];
       const newLum = Math.round(
-        v00*(1-wx)*(1-wy) + v10*wx*(1-wy) + v01*(1-wx)*wy + v11*wx*wy
+        v00*(1-wx)*(1-wy) + v10*wx*(1-wy) + v01*(1-wx)*wy + v11*wx*wy,
       );
 
-      // Apply luminance change to RGB proportionally
       if (lum > 0) {
         const ratio = newLum / lum;
         data[i  ] = clamp255(Math.round(data[i  ] * ratio));
@@ -403,9 +1018,7 @@ function clamp255(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
-/** Create ImageData from a typed array — avoids SharedArrayBuffer ambiguity. */
 function mkImageData(data: Uint8ClampedArray, w: number, h: number): ImageData {
-  // Copy into a guaranteed plain ArrayBuffer to satisfy the ImageData constructor overload
   const buf   = new ArrayBuffer(data.byteLength);
   const clean = new Uint8ClampedArray(buf);
   clean.set(data);
