@@ -3,8 +3,8 @@
  *
  * Keamanan (v2.1):
  * - Bucket `documents` bersifat PRIVATE (`public = false`).
- * - Seluruh path file diprefiks dengan `{user_id}/...` agar sesuai dengan policy RLS
- *   `storage.objects` (`(storage.foldername(name))[1] = auth.uid()::text`).
+ * - Seluruh path file diprefiks dengan `{org_id}/...` agar sesuai dengan policy RLS
+ *   `storage.objects` (folder pertama harus org yang diikuti pengguna; lihat migrasi 005).
  * - Pembacaan file selalu menggunakan Signed URL (`createSignedUrl` / `createSignedUrls`)
  *   berdurasi terbatas, bukan URL publik permanen.
  */
@@ -52,18 +52,23 @@ export function extractStorageObjectPath(
   return null;
 }
 
+async function requireActiveOrgId(): Promise<string> {
+  const { requireActiveOrgId: fn } = await import('@/lib/tenant/organizations');
+  return fn();
+}
+
 export async function uploadPageImage(
   documentId: string,
   pageId: string,
   dataUrl: string,
   variant: 'original' | 'processed' = 'processed',
 ): Promise<string> {
-  const { getSupabaseClient, ensureSupabaseUser } = await import('@/lib/supabase/client');
-  const user     = await ensureSupabaseUser();
+  const { getSupabaseClient } = await import('@/lib/supabase/client');
+  const orgId    = await requireActiveOrgId();
   const supabase = getSupabaseClient();
 
   const blob = dataUrlToBlob(dataUrl);
-  const path = `${user.id}/pages/${documentId}/${pageId}-${variant}.jpg`;
+  const path = `${orgId}/pages/${documentId}/${pageId}-${variant}.jpg`;
 
   const { error } = await supabase.storage
     .from(DOCUMENTS_BUCKET)
@@ -77,12 +82,12 @@ export async function uploadThumbnail(
   documentId: string,
   dataUrl: string,
 ): Promise<string> {
-  const { getSupabaseClient, ensureSupabaseUser } = await import('@/lib/supabase/client');
-  const user     = await ensureSupabaseUser();
+  const { getSupabaseClient } = await import('@/lib/supabase/client');
+  const orgId    = await requireActiveOrgId();
   const supabase = getSupabaseClient();
 
   const blob = dataUrlToBlob(dataUrl);
-  const path = `${user.id}/thumbnails/${documentId}.jpg`;
+  const path = `${orgId}/thumbnails/${documentId}.jpg`;
 
   const { error } = await supabase.storage
     .from(DOCUMENTS_BUCKET)

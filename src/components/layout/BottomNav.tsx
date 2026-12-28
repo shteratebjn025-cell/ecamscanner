@@ -5,7 +5,7 @@ import { Home, FileText, Wrench, Settings } from 'lucide-react';
 import { cn } from '@/lib/utils/cn';
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Home', icon: Home },
+  { href: '/app', label: 'Home', icon: Home },
   { href: '/documents', label: 'Documents', icon: FileText },
   { href: '/tools', label: 'Tools', icon: Wrench },
   { href: '/settings', label: 'Settings', icon: Settings },

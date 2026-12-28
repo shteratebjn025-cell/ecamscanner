@@ -3,7 +3,7 @@
   "name": "ECamScanner",
   "short_name": "ECamScanner",
   "description": "Free offline-first document scanner — no watermark, no registration",
-  "start_url": "/",
+  "start_url": "/app",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",

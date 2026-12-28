@@ -68,7 +68,7 @@ export default function SetupPage() {
           <span className="tag">Langkah 3</span>
           <h2>Buka Aplikasi</h2>
           {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-          <a className="btn2" href="/">
+          <a className="btn2" href="/app">
             🔙 Kembali ke ECamScanner
           </a>
           <p style={{fontSize:13, color:'#9ca3af', marginTop:10, textAlign:'center'}}>

@@ -1,13 +1,14 @@
 /**
- * Document storage orchestrator — v2.1 (RLS + Anonymous Auth + Private Storage)
+ * Document storage orchestrator — v3 (Multi-tenant RLS + Google Auth + Private Storage)
  *
  * Default: IndexedDB (offline-first, local).
  * Optional: Supabase sync only when env is configured AND explicitly triggered.
  *
  * Security:
- * - Uses Supabase Auth (`ensureSupabaseUser()` — supports Anonymous Auth seamlessly)
- *   so every cloud row is bound to `user_id = auth.uid()`.
- * - Stores private Storage object paths (`{user_id}/...`) in Postgres and resolves
+ * - Cloud sync requires a Google-signed-in user (`ensureSupabaseUser()`); without a session
+ *   the sync is skipped and the local IndexedDB copy stays the source of truth.
+ * - Every cloud row belongs to the active organization (`org_id`) and to its creator (`user_id`).
+ * - Stores private Storage object paths (`{org_id}/...`) in Postgres and resolves
  *   time-limited Signed URLs (`createSignedUrls` / `createSignedUrl`) when reading.
  */
 
@@ -27,6 +28,10 @@ export function isSupabaseConfigured(): boolean {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
   return url.length > 0 && key.length > 0 && !url.includes('your-project-id');
+}
+
+function isAuthRequired(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AuthRequiredError';
 }
 
 function getLegacySession(): string {
@@ -53,6 +58,8 @@ export async function saveDocumentEverywhere(doc: DocumentRecord): Promise<void>
     try {
       await syncToSupabase(doc);
     } catch (err) {
+      // Belum login Google: sinkronisasi cloud dilewati secara senyap, data lokal tetap aman.
+      if (isAuthRequired(err)) return;
       console.warn('[Supabase] Sinkronisasi dokumen gagal; salinan lokal tetap aman.', err);
     }
   }
@@ -80,7 +87,7 @@ export async function getAllDocumentsEverywhere(): Promise<DocumentRecord[]> {
     try {
       return await fetchFromSupabase();
     } catch (err) {
-      console.warn('[Supabase] Fetch gagal:', err);
+      if (!isAuthRequired(err)) console.warn('[Supabase] Fetch gagal:', err);
     }
   }
   return [];
@@ -96,11 +103,13 @@ export {
   updateDocumentOcr,
 } from './db';
 
-// ─── Supabase sync (RLS `auth.uid() = user_id` + Private Storage paths) ──────
+// ─── Supabase sync (RLS berbasis organisasi + Private Storage paths) ─────────
 
 async function syncToSupabase(doc: DocumentRecord): Promise<void> {
   const { getSupabaseClient, ensureSupabaseUser } = await import('@/lib/supabase/client');
   const user    = await ensureSupabaseUser();
+  const { requireActiveOrgId } = await import('@/lib/tenant/organizations');
+  const orgId   = await requireActiveOrgId();
   const sb      = getSupabaseClient() as any;
   const session = getLegacySession();
 
@@ -119,6 +128,7 @@ async function syncToSupabase(doc: DocumentRecord): Promise<void> {
   const { error: docErr } = await sb.from('documents').upsert({
     id:            doc.id,
     user_id:       user.id,
+    org_id:        orgId,
     user_session:  session,
     name:          doc.name,
     page_count:    doc.pageCount,
@@ -167,14 +177,15 @@ async function syncToSupabase(doc: DocumentRecord): Promise<void> {
 
 async function fetchFromSupabase(): Promise<DocumentRecord[]> {
   const { getSupabaseClient, ensureSupabaseUser } = await import('@/lib/supabase/client');
-  const user = await ensureSupabaseUser();
-  const sb   = getSupabaseClient() as any;
-
-  // RLS enforces `auth.uid() = user_id`; explicit filter matches index `documents_user_id_idx`
+  await ensureSupabaseUser();
+  const { requireActiveOrgId } = await import('@/lib/tenant/organizations');
+  const orgId = await requireActiveOrgId();
+  const sb    = getSupabaseClient() as any;
+  // RLS membatasi ke organisasi yang diikuti; filter eksplisit memilih workspace aktif (index `documents_org_id_idx`)
   const { data, error } = await sb
     .from('documents')
     .select('*, document_pages(*)')
-    .eq('user_id', user.id)
+    .eq('org_id', orgId)
     .order('created_at', { ascending: false });
 
   if (error) throw error;

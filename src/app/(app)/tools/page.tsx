@@ -18,7 +18,7 @@ export default function ToolsPage() {
     <AppShell>
       <header className="bg-white border-b border-gray-100 px-4 py-4 safe-area-pt sticky top-0 z-10">
         <div className="flex items-center gap-3">
-          <Link href="/" className="text-gray-500 hover:text-gray-700" aria-label="Kembali ke beranda">
+          <Link href="/app" className="text-gray-500 hover:text-gray-700" aria-label="Kembali ke beranda">
             <ChevronLeft size={22} />
           </Link>
           <h1 className="font-bold text-gray-900 text-lg">PDF Tools</h1>

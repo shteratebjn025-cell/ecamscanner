@@ -3,7 +3,7 @@
  *
  * Caching architecture:
  * 1. PRECACHE (`ecamscanner-shell-v1`):
- *    App shell routes (`/`, `/documents`, `/tools`, `/settings`), `/manifest.json`,
+ *    App shell routes (`/`, `/app`, `/documents`, `/tools`, `/settings`), `/manifest.json`,
  *    PWA icons, `/opencv.js`, `/workers/pdf.worker.min.mjs`, and `/models/manifest.json`.
  * 2. RUNTIME STATIC & WORKER CACHE (`ecamscanner-assets-v1` — Cache-First):
  *    `/_next/static/*` (JS bundles, Web Worker bundles, CSS, fonts, WASM binaries),
@@ -16,7 +16,7 @@
  *    Auth endpoints) or non-GET requests.
  */
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL_CACHE  = `ecamscanner-shell-${VERSION}`;
 const ASSET_CACHE  = `ecamscanner-assets-${VERSION}`;
 const PAGE_CACHE   = `ecamscanner-pages-${VERSION}`;
@@ -24,6 +24,7 @@ const VALID_CACHES = new Set([SHELL_CACHE, ASSET_CACHE, PAGE_CACHE]);
 
 const PRECACHE_URLS = [
   '/',
+  '/app',
   '/documents',
   '/tools',
   '/settings',
@@ -183,6 +184,7 @@ self.addEventListener('fetch', (event) => {
           const cachedPage =
             (await caches.match(url.pathname)) ||
             (await caches.match(request)) ||
+            (await caches.match('/app')) ||
             (await caches.match('/'));
           if (cachedPage) return cachedPage;
           return new Response('Offline — buka aplikasi sekali saat online untuk menyiapkan cache.', {

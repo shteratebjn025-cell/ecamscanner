@@ -13,6 +13,7 @@ export interface Database {
         Row: {
           id: string;
           user_id: string | null;
+          org_id: string | null;
           user_session: string;
           name: string;
           page_count: number;
@@ -25,6 +26,7 @@ export interface Database {
         Insert: {
           id?: string;
           user_id?: string | null;
+          org_id?: string | null;
           user_session?: string;
           name: string;
           page_count: number;
@@ -36,6 +38,7 @@ export interface Database {
         };
         Update: {
           user_id?: string | null;
+          org_id?: string | null;
           name?: string;
           page_count?: number;
           thumbnail_url?: string | null;

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import AppShell from '@/components/layout/AppShell';
+import AccountSection from '@/components/auth/AccountSection';
 import Button from '@/components/ui/Button';
 import {
   getAllDocumentsEverywhere,
@@ -177,7 +178,7 @@ export default function SettingsPage() {
     <AppShell>
       <header className="bg-white border-b border-gray-100 px-4 py-4 safe-area-pt sticky top-0 z-10">
         <div className="flex items-center gap-3">
-          <Link href="/" className="text-gray-500 hover:text-gray-700">
+          <Link href="/app" className="text-gray-500 hover:text-gray-700">
             <ChevronLeft size={22} />
           </Link>
           <h1 className="font-bold text-gray-900 text-lg">Pengaturan</h1>
@@ -185,6 +186,7 @@ export default function SettingsPage() {
       </header>
 
       <div className="p-4 space-y-4">
+        <AccountSection />
 
         {/* Hybrid Document Detection section */}
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
@@ -394,7 +396,7 @@ export default function SettingsPage() {
                   <span className="text-sm text-gray-500">Belum dikonfigurasi</span>
                 </div>
                 <p className="text-xs text-gray-400 leading-relaxed">
-                  Semua dokumen disimpan lokal di browser. Set NEXT_PUBLIC_SUPABASE_URL untuk mengaktifkan cloud backup.
+                  Semua dokumen disimpan lokal di browser. Set NEXT_PUBLIC_SUPABASE_URL untuk mengaktifkan cloud backup, lalu masuk dengan Google agar dokumen tersinkron ke workspace aktif.
                 </p>
               </div>
             )}
