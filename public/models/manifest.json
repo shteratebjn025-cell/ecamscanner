@@ -1,6 +1,6 @@
 {
-  "enabled": false,
-  "modelPath": "/models/document-detector-int8.onnx",
+  "enabled": true,
+  "modelPath": "/models/document-detector.onnx",
   "task": "auto",
   "inputWidth": 256,
   "inputHeight": 256,

@@ -52,6 +52,14 @@ export interface DocumentDetectorBackend {
 type OrtModule = typeof import('onnxruntime-web');
 type OrtSession = import('onnxruntime-web').InferenceSession;
 
+const LOG_PREFIX = '[ONNX]';
+/** Where the onnxruntime-web WASM binaries are served from (see `npm run sync:ort`). */
+const ORT_WASM_BASE = '/workers/ort/';
+
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 const MIN_CONFIDENCE_SHOW  = 0.20;
 const MIN_CONFIDENCE_FOUND = 0.32;
 
@@ -122,6 +130,15 @@ export class OnnxDetectorBackend implements DocumentDetectorBackend {
     return this.initPromise;
   }
 
+  /** Record why the AI backend is unavailable and log it once with the model path searched. */
+  private fail(state: AIModelState, reason: string, err?: unknown): false {
+    this.state = state;
+    this.provider = 'none';
+    this.reason = err ? `${reason} (${errMsg(err)})` : reason;
+    console.warn(`${LOG_PREFIX} Fallback ke OpenCV. state=${state} path=${this.manifest.modelPath} alasan=${this.reason}`);
+    return false;
+  }
+
   private async performInit(): Promise<boolean> {
     this.state = 'checking';
 
@@ -134,22 +151,23 @@ export class OnnxDetectorBackend implements DocumentDetectorBackend {
     this.manifest = manifest;
     this.inputW = manifest.inputWidth  ?? 256;
     this.inputH = manifest.inputHeight ?? 256;
+    console.info(
+      `${LOG_PREFIX} manifest=/models/manifest.json enabled=${manifest.enabled} path=${manifest.modelPath} ` +
+      `input=${this.inputW}x${this.inputH} task=${manifest.task} norm=${manifest.normalization} webgpu=${webgpuOk}`,
+    );
 
     // Requirement 4: Do NOT force-download or issue 404 fetches when local model
     // is not yet installed/enabled in /public/models/
     if (!manifest.enabled) {
-      this.state = 'not-installed';
-      this.provider = 'none';
-      this.reason = 'Model AI lokal belum diaktifkan di /public/models/ — menggunakan OpenCV.js.';
-      return false;
+      return this.fail(
+        'not-installed',
+        'manifest.json: "enabled" masih false (atau manifest tidak terbaca). Letakkan .onnx di /public/models/ lalu set enabled=true — menggunakan OpenCV.js.',
+      );
     }
 
     // Only allow local `/models/...` paths (never external auto-downloads)
     if (!manifest.modelPath.startsWith('/')) {
-      this.state = 'not-installed';
-      this.provider = 'none';
-      this.reason = 'Path model harus lokal di /public/models/ — menggunakan OpenCV.js.';
-      return false;
+      return this.fail('not-installed', 'modelPath harus diawali "/" (lokal di /public/models/) — menggunakan OpenCV.js.');
     }
 
     // Fetch local ONNX binary quietly
@@ -162,29 +180,24 @@ export class OnnxDetectorBackend implements DocumentDetectorBackend {
       });
       const ct = response.headers.get('content-type') ?? '';
       if (!response.ok || ct.includes('text/html')) {
-        this.state = 'not-installed';
-        this.provider = 'none';
-        this.reason = `Model lokal ${manifest.modelPath} tidak ditemukan — menggunakan OpenCV.js.`;
-        return false;
+        return this.fail(
+          'not-installed',
+          `File ${manifest.modelPath} tidak ditemukan (HTTP ${response.status}, ${ct || 'tanpa content-type'}) — menggunakan OpenCV.js.`,
+        );
       }
       modelBuffer = await response.arrayBuffer();
       if (modelBuffer.byteLength < 64) {
-        this.state = 'not-installed';
-        this.provider = 'none';
-        this.reason = 'File model kosong atau belum valid — menggunakan OpenCV.js.';
-        return false;
+        return this.fail('not-installed', `File model ${manifest.modelPath} kosong/tidak valid (${modelBuffer.byteLength} byte) — menggunakan OpenCV.js.`);
       }
-    } catch {
-      this.state = 'not-installed';
-      this.provider = 'none';
-      this.reason = 'Model lokal belum tersedia — menggunakan OpenCV.js.';
-      return false;
+    } catch (err) {
+      return this.fail('not-installed', `Gagal mengambil ${manifest.modelPath} — menggunakan OpenCV.js.`, err);
     }
 
     // Dynamically load onnxruntime-web only after confirming a real local model exists
     try {
       const ort = (await import('onnxruntime-web/all')) as unknown as OrtModule;
       ort.env.logLevel = 'error';
+      ort.env.wasm.wasmPaths = ORT_WASM_BASE;
       const isIsolated = typeof self !== 'undefined' && Boolean((self as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated);
       const hwThreads = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 2) : 1;
       ort.env.wasm.numThreads = isIsolated ? Math.min(4, hwThreads) : 1;
@@ -200,7 +213,8 @@ export class OnnxDetectorBackend implements DocumentDetectorBackend {
             graphOptimizationLevel: 'all',
           });
           activeProvider = 'webgpu';
-        } catch {
+        } catch (err) {
+          console.warn(`${LOG_PREFIX} WebGPU gagal, mencoba WASM:`, errMsg(err));
           session = null;
         }
       }
@@ -223,8 +237,8 @@ export class OnnxDetectorBackend implements DocumentDetectorBackend {
       }
 
       // Inspect session input metadata if available to auto-adapt NCHW vs NHWC & dimensions
-      const metaList = (session as unknown as { inputMetadata?: Array<{ dimensions?: Array<number | string> }> }).inputMetadata;
-      const dims = metaList?.[0]?.dimensions;
+      const metaList = (session as unknown as { inputMetadata?: Array<{ shape?: Array<number | string>; dimensions?: Array<number | string> }> }).inputMetadata;
+      const dims = metaList?.[0]?.shape ?? metaList?.[0]?.dimensions;
       if (Array.isArray(dims) && dims.length === 4) {
         if (dims[1] === 3) {
           this.inputLayout = 'NCHW';
@@ -237,17 +251,26 @@ export class OnnxDetectorBackend implements DocumentDetectorBackend {
         }
       }
 
+      console.info(
+        `${LOG_PREFIX} Session: inputNames=[${session.inputNames.join(', ')}] ` +
+        `inputMeta=${JSON.stringify(metaList?.map(m => m.shape ?? m.dimensions) ?? null)} outputNames=[${session.outputNames.join(', ')}]`,
+      );
+      console.info(
+        `${LOG_PREFIX} Model dimuat: provider=${activeProvider} input=${this.inputName} layout=${this.inputLayout} ` +
+        `${this.inputW}x${this.inputH} outputs=[${session.outputNames.join(', ')}] bytes=${modelBuffer.byteLength}`,
+      );
       this.state = 'active';
       this.reason = activeProvider === 'webgpu'
         ? 'AI Hybrid aktif dengan akselerasi WebGPU.'
         : 'AI Hybrid aktif dengan backend WASM.';
       return true;
-    } catch {
-      this.state = 'fallback-error';
-      this.provider = 'none';
+    } catch (err) {
       this.session = null;
-      this.reason = 'Gagal memuat runtime model AI — otomatis fallback ke OpenCV.js.';
-      return false;
+      return this.fail(
+        'fallback-error',
+        `Gagal inisialisasi onnxruntime-web (cek file WASM di ${ORT_WASM_BASE} dan format model) — fallback ke OpenCV.js.`,
+        err,
+      );
     }
   }
 
@@ -288,6 +311,7 @@ export class OnnxDetectorBackend implements DocumentDetectorBackend {
           // Device too slow for real-time AI → switch cleanly to OpenCV fallback
           this.state = 'fallback-slow';
           this.reason = `Inferensi AI terlalu lambat (${Math.round(this.avgLatencyMs)}ms) — otomatis beralih ke OpenCV.js.`;
+          console.warn(`${LOG_PREFIX} ${this.reason} path=${this.manifest.modelPath}`);
           this.releaseSessionOnly();
         }
       } else {

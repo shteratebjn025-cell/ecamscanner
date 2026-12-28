@@ -104,6 +104,7 @@ export default function CameraView({
     cameraError,
     autoCaptureEnabled,
     activeBackend,
+    detectorStatus,
     debugEnabled,
   } = state;
 
@@ -112,6 +113,8 @@ export default function CameraView({
       ? { label: 'AI · WebGPU', cls: 'bg-emerald-500/80 text-white' }
       : activeBackend === 'onnx-wasm'
         ? { label: 'AI · WASM', cls: 'bg-indigo-500/80 text-white' }
+        : detectorStatus?.mode === 'hybrid' && (detectorStatus.modelState === 'checking' || detectorStatus.modelState === 'loading')
+          ? { label: 'AI…', cls: 'bg-black/50 text-white/55' }
         : activeBackend === 'opencv'
           ? { label: 'OpenCV', cls: 'bg-black/50 text-white/85' }
           : { label: 'OpenCV…', cls: 'bg-black/50 text-white/55' };
@@ -285,6 +288,14 @@ export default function CameraView({
               <p><span className="text-green-400">■</span> Warna (S, L, b)</p>
               <p><span className="text-blue-400">■</span> Hasil MORPH_CLOSE</p>
               <p className="text-white/50">Hanya tampil saat OpenCV aktif</p>
+              {detectorStatus && (
+                <div className="pt-1 mt-1 border-t border-white/20 max-w-[240px] space-y-0.5">
+                  <p>Backend: <b>{detectorStatus.activeBackend}</b> · Model: <b>{detectorStatus.modelState}</b></p>
+                  <p className="break-all">Path: {detectorStatus.modelPath}</p>
+                  <p>WebGPU: {detectorStatus.webgpuSupported ? 'ya' : 'tidak'}{detectorStatus.avgInferenceMs !== null ? ` · ${detectorStatus.avgInferenceMs}ms` : ''}</p>
+                  <p className="text-amber-300">{detectorStatus.reason}</p>
+                </div>
+              )}
             </div>
           )}
           {/* Quality hint (blur / lighting) */}

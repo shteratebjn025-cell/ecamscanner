@@ -41,3 +41,6 @@ next-env.d.ts
 
 # Vercel
 .vercel
+
+# Disalin otomatis oleh `npm run sync:ort` (postinstall)
+public/workers/ort/

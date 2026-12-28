@@ -25,7 +25,7 @@ import {
 
 import type { CropRegion } from '@/types';
 import type { AutoScanState, DetectionStatus, QualityResult, DebugMask } from '@/lib/realtime-scanner/realtime-scanner.types';
-import type { ActiveDetectorBackend } from '@/lib/realtime-scanner/detection-settings';
+import type { ActiveDetectorBackend, HybridDetectorStatus } from '@/lib/realtime-scanner/detection-settings';
 import type { AutoCaptureConfig } from '@/lib/realtime-scanner/auto-capture-controller';
 import type { StabilityConfig } from '@/lib/realtime-scanner/realtime-scanner.types';
 
@@ -74,6 +74,7 @@ export interface RealtimeScannerState {
   cameraError:     CameraError | null;
   autoCaptureEnabled: boolean;
   activeBackend:   ActiveDetectorBackend;
+  detectorStatus:  HybridDetectorStatus | null;
   debugEnabled:    boolean;
 }
 
@@ -147,6 +148,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   const [cameraError,     setCameraError]     = useState<CameraError | null>(null);
   const [autoEnabled,     setAutoEnabled]     = useState(autoCaptureConfig?.enabled ?? true);
   const [activeBackend,   setActiveBackend]   = useState<ActiveDetectorBackend>('opencv');
+  const [detectorStatus,  setDetectorStatus]  = useState<HybridDetectorStatus | null>(null);
   const [debugEnabled,    setDebugEnabled]    = useState(false);
 
   // ─── Refs (mutable, shared with RAF loop) ─────────────────────────────────
@@ -179,7 +181,9 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   useEffect(() => {
     const bridge = workerBridgeRef.current;
     const unsub = bridge.onStatusChange((st) => {
-      if (!unmountedRef.current) setActiveBackend(st.activeBackend);
+      if (unmountedRef.current) return;
+      setActiveBackend(st.activeBackend);
+      setDetectorStatus(st);
     });
     bridge.init().catch(() => {/* fallback already handled */});
     return () => {
@@ -549,6 +553,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       cameraError,
       autoCaptureEnabled: autoEnabled,
       activeBackend,
+      detectorStatus,
       debugEnabled,
     },
     actions: {

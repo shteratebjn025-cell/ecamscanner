@@ -59,7 +59,7 @@ export const DETECTION_SETTINGS_EVENT = 'ecamscanner:detection-settings-changed'
 
 export const DEFAULT_MODEL_MANIFEST: LocalModelManifest = {
   enabled:        false,
-  modelPath:      '/models/document-detector-int8.onnx',
+  modelPath:      '/models/document-detector.onnx',
   task:           'auto',
   inputWidth:     256,
   inputHeight:    256,

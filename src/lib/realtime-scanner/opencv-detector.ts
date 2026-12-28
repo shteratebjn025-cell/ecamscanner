@@ -507,7 +507,9 @@ function collectQuadPointSets(contour: any, cArea: number, frameArea: number): P
       }
     }
 
-    if (!hasDirectQuad) {
+    {
+      // Always offer the hull's rotated rectangle too: it is the "outer" candidate that
+      // Hull & Margin filtering can promote over inner text/illustration frames.
       const rect = cv.minAreaRect(hull);
       const rectArea = rect.size.width * rect.size.height;
       if (rectArea > 0 && hullArea / rectArea >= MIN_RECT_FILL) {
@@ -583,21 +585,21 @@ function validateAndScoreQuadPoints(
   return { corners, confidence: conf };
 }
 
-function extractBestQuadFromBinaryMap(
+function extractQuadCandidatesFromBinaryMap(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   closedMat: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supportMat: any,
   W: number,
   H: number,
-): QuadCandidate | null {
+): QuadCandidate[] {
   const frameArea = W * H;
   const minContourArea = frameArea * MIN_QUAD_AREA_RATIO;
 
   const contours  = new cv.MatVector();
   const hierarchy = new cv.Mat();
 
-  let best: QuadCandidate | null = null;
+  const found: QuadCandidate[] = [];
 
   try {
     cv.findContours(closedMat, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
@@ -621,9 +623,7 @@ function extractBestQuadFromBinaryMap(
       try {
         for (const rawPts of collectQuadPointSets(contour, area, frameArea)) {
           const cand = validateAndScoreQuadPoints(rawPts, supportMat, W, H);
-          if (cand && (!best || cand.confidence > best.confidence)) {
-            best = cand;
-          }
+          if (cand) found.push(cand);
         }
       } finally {
         contour.delete();
@@ -634,7 +634,61 @@ function extractBestQuadFromBinaryMap(
     hierarchy.delete();
   }
 
-  return best;
+  return found;
+}
+
+// ─── Hull & Margin filtering ──────────────────────────────────────────────────
+
+function pointInConvexQuad(p: Point, q: Point[], tol: number): boolean {
+  // `q` is ordered (TL,TR,BR,BL); point must be on the inner side of every edge (allowing `tol` px outside).
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % 4];
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const cr = ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / len;
+    if (sign === 0) sign = cr >= 0 ? 1 : -1;
+    if (cr * sign < -tol) return false;
+  }
+  return true;
+}
+
+/**
+ * Reject quads that only wrap the inside of a larger document.
+ *
+ * Illustrated / text-heavy certificates produce strong inner frames (borders, title boxes,
+ * text blocks). If another near-rectangular candidate fully surrounds the chosen one and sits at
+ * a plausible margin (the inner quad covers 35–96 % of the outer), the outer quad wins.
+ * Outer candidates must be near-rectangular, well supported on every side, and must not touch
+ * the frame edge, which keeps table / background contours from being promoted.
+ */
+function promoteOuterQuad(best: QuadCandidate, all: QuadCandidate[], W: number, H: number): QuadCandidate {
+  const tol = Math.min(W, H) * 0.02;
+  const bestArea = quadArea(best.corners);
+  let current = best;
+  let currentArea = bestArea;
+
+  for (let iter = 0; iter < 3; iter++) {
+    let next: QuadCandidate | null = null;
+    let nextArea = 0;
+    for (const c of all) {
+      if (c === current) continue;
+      const area = quadArea(c.corners);
+      const ratio = currentArea / area;
+      if (ratio < 0.35 || ratio > 0.96) continue;
+      if (area / (W * H) > 0.88) continue;
+      if (maxInteriorAngleCosine(c.corners) > 0.36) continue;
+      if (c.confidence < best.confidence * 0.55) continue;
+      if (!current.corners.every(p => pointInConvexQuad(p, c.corners, tol))) continue;
+      if (area > nextArea) { next = c; nextArea = area; }
+    }
+    if (!next) break;
+    current = next;
+    currentArea = nextArea;
+  }
+
+  // Keep the outer geometry but never report lower confidence than the quad it replaced.
+  return current === best ? best : { corners: current.corners, confidence: Math.max(current.confidence, best.confidence * 0.95) };
 }
 
 // ─── Engine B: Collinear Hough Line-Quad + Paper Homogeneity Reconstruction ──
@@ -1050,13 +1104,16 @@ function buildDebugMask(
   return { width: W, height: H, data: out };
 }
 
+/** Detection runs on a frame no wider than this; keeps fine illustration/text below edge scale. */
+const DETECT_MAX_WIDTH = 360;
+
 export function detectWithOpenCV(
   imageData: ImageData,
   origW: number,
   origH: number,
 ): RealtimeDetectionResult {
-  const W = imageData.width;
-  const H = imageData.height;
+  let W = imageData.width;
+  let H = imageData.height;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const matsToDelete: any[] = [];
@@ -1069,11 +1126,30 @@ export function detectWithOpenCV(
   let debugMask: DebugMask | undefined;
 
   try {
-    const src = track(cv.matFromImageData(imageData));
+    const srcFull = track(cv.matFromImageData(imageData));
+
+    // ── 0. Downscale (INTER_AREA) so ornaments and text become sub-edge detail
+    let src = srcFull;
+    if (W > DETECT_MAX_WIDTH) {
+      const scale = DETECT_MAX_WIDTH / W;
+      src = track(new cv.Mat());
+      cv.resize(srcFull, src, new cv.Size(DETECT_MAX_WIDTH, Math.max(1, Math.round(H * scale))), 0, 0, cv.INTER_AREA);
+      W = src.cols;
+      H = src.rows;
+    }
+
+    // ── 0b. Edge-preserving smoothing: bilateral flattens illustrations/text while keeping
+    // the paper/table boundary; a median pass removes remaining speckle and thin strokes.
+    const rgbRaw = track(new cv.Mat());
+    cv.cvtColor(src, rgbRaw, cv.COLOR_RGBA2RGB);
+    const rgbBilat = track(new cv.Mat());
+    cv.bilateralFilter(rgbRaw, rgbBilat, 9, 60, 60, cv.BORDER_DEFAULT);
+    const rgb = track(new cv.Mat());
+    cv.medianBlur(rgbBilat, rgb, 5);
 
     // ── 1. (a) Grayscale: text-erasing close → Gaussian → dual-sensitivity Canny
     const gray = track(new cv.Mat());
-    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+    cv.cvtColor(rgb, gray, cv.COLOR_RGB2GRAY);
 
     const kernelText = track(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(11, 11)));
     const textFree   = track(new cv.Mat());
@@ -1111,9 +1187,6 @@ export function detectWithOpenCV(
     cv.Canny(blurredClahe, edgesClahe, claheThresh.low, claheThresh.high);
 
     // ── 1. (b) Colour channels: HSV-S, LAB-L (CLAHE) and LAB-b
-    const rgb = track(new cv.Mat());
-    cv.cvtColor(src, rgb, cv.COLOR_RGBA2RGB);
-
     const hsv         = track(new cv.Mat());
     const hsvChannels = track(new cv.MatVector());
     cv.cvtColor(rgb, hsv, cv.COLOR_RGB2HSV);
@@ -1174,17 +1247,19 @@ export function detectWithOpenCV(
     }
 
     // ── 3. Engine A (contours + hull / minAreaRect) & Engine B (Hough quad) ──
-    const candTextFree = extractBestQuadFromBinaryMap(closedTextFree, edgesFused, W, H);
-    const candClahe    = extractBestQuadFromBinaryMap(closedClahe, closedFused, W, H);
-    const candColor    = extractBestQuadFromBinaryMap(closedColor, closedFused, W, H);
-    const candFused    = extractBestQuadFromBinaryMap(closedFused, closedFused, W, H);
-    const candHough    = extractBestQuadFromHoughLines(edgesFused, textFree, W, H);
+    const allCands: QuadCandidate[] = [
+      ...extractQuadCandidatesFromBinaryMap(closedTextFree, edgesFused, W, H),
+      ...extractQuadCandidatesFromBinaryMap(closedClahe, closedFused, W, H),
+      ...extractQuadCandidatesFromBinaryMap(closedColor, closedFused, W, H),
+      ...extractQuadCandidatesFromBinaryMap(closedFused, closedFused, W, H),
+    ];
+    const candHough = extractBestQuadFromHoughLines(edgesFused, textFree, W, H);
+    if (candHough) allCands.push(candHough);
 
-    for (const cand of [candTextFree, candClahe, candColor, candFused, candHough]) {
-      if (cand && (!best || cand.confidence > best.confidence)) {
-        best = cand;
-      }
+    for (const cand of allCands) {
+      if (!best || cand.confidence > best.confidence) best = cand;
     }
+    if (best) best = promoteOuterQuad(best, allCands, W, H);
   } finally {
     for (let i = matsToDelete.length - 1; i >= 0; i--) {
       try {
