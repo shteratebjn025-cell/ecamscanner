@@ -16,7 +16,7 @@
  *    Auth endpoints) or non-GET requests.
  */
 
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE  = `ecamscanner-shell-${VERSION}`;
 const ASSET_CACHE  = `ecamscanner-assets-${VERSION}`;
 const PAGE_CACHE   = `ecamscanner-pages-${VERSION}`;
@@ -130,6 +130,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // 0. Model manifest: Network-First so enabling/changing the ONNX model is never masked by a stale cache
+  if (url.pathname === '/models/manifest.json') {
+    event.respondWith(
+      (async () => {
+        try {
+          const response = await fetch(request, { cache: 'no-cache' });
+          if (response.ok) {
+            const cache = await caches.open(ASSET_CACHE);
+            cache.put(request, response.clone()).catch(() => {});
+          }
+          return response;
+        } catch {
+          return (await caches.match(request)) || (await caches.match(url.pathname)) || Response.error();
+        }
+      })(),
+    );
+    return;
+  }
   // 1. Heavy static bundles, OpenCV.js, PDF/Scanner workers, WASM, and icons: Cache-First
   if (isCacheFirstAsset(url.pathname)) {
     event.respondWith(
