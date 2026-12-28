@@ -23,6 +23,8 @@ certificates/*-key.pem
 *-key.pem
 *.pem
 *.key
+*.p12
+*.pfx
 
 # Debug
 npm-debug.log*

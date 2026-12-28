@@ -1,3 +1,16 @@
+-- ⚠️  PERHATIAN KEAMANAN — policy di bawah ini TIDAK AMAN untuk produksi dan sudah DIGANTI.
+--
+-- Policy `anon_all_documents`, `anon_all_pages`, dan `anon_storage_all` (using (true), role anon)
+-- mengizinkan siapa pun yang memegang anon key membaca/mengubah/menghapus SEMUA dokumen.
+-- Migrasi `003_security_rls_private_storage.sql` meng-`drop` ketiganya dan menggantinya dengan RLS
+-- berbasis `auth.uid() = user_id` + bucket Storage private.
+--
+-- Aturan:
+--   * Jangan menjalankan file ini sendirian. Selalu jalankan berurutan 001 → 002 → 003 → 004.
+--   * Jangan menjalankan ulang file ini setelah 003: `create policy` di bawah akan membuka kembali
+--     akses anonim. Jika perlu mengulang, jalankan 003 lagi sesudahnya.
+--   * Cara memeriksa kondisi database sebenarnya: lihat `supabase/README.md`.
+--
 -- ECamScanner — Initial Schema
 -- Jalankan ini di: https://app.supabase.com → SQL Editor → New Query → Run
 

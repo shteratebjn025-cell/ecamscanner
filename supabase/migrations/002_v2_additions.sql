@@ -23,5 +23,7 @@ alter table public.documents
 create index if not exists pages_ocr_idx on public.document_pages(document_id)
   where ocr_status = 'done';
 
--- ─── Existing RLS policies remain valid — no changes needed ──────────────────
--- (anon_all_documents and anon_all_pages cover all columns)
+-- ─── RLS ─────────────────────────────────────────────────────────────────────
+-- Kolom baru tercakup oleh policy tabel yang berlaku. CATATAN: pada saat migrasi ini ditulis,
+-- policy yang berlaku adalah `anon_all_*` dari 001. Policy tersebut sudah DIGANTI oleh 003 (RLS
+-- berbasis auth.uid()); setelah 003 dijalankan, kolom ini dilindungi oleh policy `users_*_own_*`.

@@ -8,6 +8,14 @@
 --    dengan policy RLS ketat berbasis `auth.uid() = user_id` pada `documents`,
 --    `document_pages`, dan `storage.objects`.
 --
+-- MENGGANTIKAN (dari 001): policy `anon_all_documents`, `anon_all_pages`, `anon_storage_all`.
+-- Ketiganya di-`drop` di bawah. Setelah migrasi ini TIDAK ADA policy untuk role `anon` yang tersisa;
+-- semua akses lewat role `authenticated` (termasuk sesi Anonymous Auth) dan dibatasi ke baris milik sendiri.
+--
+-- CATATAN DATA LAMA: baris `documents` yang dibuat sebelum migrasi ini memiliki `user_id` NULL,
+-- sehingga tidak lagi terlihat oleh siapa pun lewat API (bukan bocor, tetapi yatim). Pindahkan
+-- manual lewat SQL Editor (role postgres) bila datanya masih diperlukan.
+--
 -- PENTING (Prasyarat di Supabase Dashboard):
 -- Aktifkan Anonymous Sign-Ins di:
 --   Authentication → Providers → Anonymous Sign-Ins → Enable
