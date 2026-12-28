@@ -35,6 +35,7 @@ import {
   type DocumentDetectorBackend,
 } from './onnx-detector';
 import { CornerSmoother } from './stability-detector';
+import { setOpenCVDebug } from './opencv-detector';
 
 // ─── Hybrid Detector Coordinator ──────────────────────────────────────────────
 
@@ -217,6 +218,10 @@ self.addEventListener('message', async (event: MessageEvent<ScanWorkerIncoming>)
     return;
   }
 
+  if (msg.type === 'SET_DEBUG') {
+    setOpenCVDebug(!!msg.debug);
+    return;
+  }
   if (msg.type === 'RESET') {
     cornerSmoother.reset();
     lastHeldConfidence = 0;
@@ -250,6 +255,7 @@ self.addEventListener('message', async (event: MessageEvent<ScanWorkerIncoming>)
           corners:     smoothed.corners,
           isHeldFrame: false,
           backend:     lastHeldBackend,
+          debugMask:   rawResult.debugMask,
         };
       } else if (smoothed.isHeld && smoothed.corners) {
         const decayedConf = lastHeldConfidence * 0.85;
@@ -260,6 +266,7 @@ self.addEventListener('message', async (event: MessageEvent<ScanWorkerIncoming>)
           status:      lastHeldStatus,
           isHeldFrame: true,
           backend:     lastHeldBackend,
+          debugMask:   rawResult.debugMask,
         };
       } else {
         lastHeldConfidence = 0;
@@ -271,6 +278,7 @@ self.addEventListener('message', async (event: MessageEvent<ScanWorkerIncoming>)
           status:      'not-found',
           isHeldFrame: false,
           backend:     rawResult.backend,
+          debugMask:   rawResult.debugMask,
         };
       }
 

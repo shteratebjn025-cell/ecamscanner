@@ -24,7 +24,7 @@ import {
 } from 'react';
 
 import type { CropRegion } from '@/types';
-import type { AutoScanState, DetectionStatus, QualityResult } from '@/lib/realtime-scanner/realtime-scanner.types';
+import type { AutoScanState, DetectionStatus, QualityResult, DebugMask } from '@/lib/realtime-scanner/realtime-scanner.types';
 import type { ActiveDetectorBackend } from '@/lib/realtime-scanner/detection-settings';
 import type { AutoCaptureConfig } from '@/lib/realtime-scanner/auto-capture-controller';
 import type { StabilityConfig } from '@/lib/realtime-scanner/realtime-scanner.types';
@@ -45,6 +45,8 @@ import { ScannerWorkerBridge } from '@/lib/realtime-scanner/scanner-worker-bridg
 export interface RealtimeScannerOptions {
   videoRef:   RefObject<HTMLVideoElement | null>;
   overlayRef: RefObject<HTMLCanvasElement | null>;
+  /** Optional canvas that receives the OpenCV edge-map preview while debug mode is on. */
+  debugRef?:  RefObject<HTMLCanvasElement | null>;
   /** Called when a frame is captured (auto or manual). */
   onCapture:  (dataUrl: string, crop: CropRegion) => void;
   /** Called when an error occurs. */
@@ -72,6 +74,7 @@ export interface RealtimeScannerState {
   cameraError:     CameraError | null;
   autoCaptureEnabled: boolean;
   activeBackend:   ActiveDetectorBackend;
+  debugEnabled:    boolean;
 }
 
 export interface RealtimeScannerActions {
@@ -82,6 +85,25 @@ export interface RealtimeScannerActions {
   toggleFlash:        () => Promise<void>;
   toggleAutoCapture:  (enabled: boolean) => void;
   resetAutoCapture:   () => void;
+  toggleDebug:        () => void;
+}
+
+// ─── Debug preview ────────────────────────────────────────────────────────────
+
+/** Draw the detector's edge map onto `canvas`, or clear it when `mask` is missing. */
+function paintDebugMask(canvas: HTMLCanvasElement | null, mask: DebugMask | undefined): void {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  if (!mask) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    return;
+  }
+  if (canvas.width !== mask.width || canvas.height !== mask.height) {
+    canvas.width  = mask.width;
+    canvas.height = mask.height;
+  }
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(mask.data), mask.width, mask.height), 0, 0);
 }
 
 // ─── Interval scheduling ──────────────────────────────────────────────────────
@@ -100,6 +122,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   const {
     videoRef,
     overlayRef,
+    debugRef,
     onCapture,
     onError,
     autoCaptureConfig,
@@ -124,6 +147,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   const [cameraError,     setCameraError]     = useState<CameraError | null>(null);
   const [autoEnabled,     setAutoEnabled]     = useState(autoCaptureConfig?.enabled ?? true);
   const [activeBackend,   setActiveBackend]   = useState<ActiveDetectorBackend>('opencv');
+  const [debugEnabled,    setDebugEnabled]    = useState(false);
 
   // ─── Refs (mutable, shared with RAF loop) ─────────────────────────────────
   const streamRef        = useRef<MediaStream | null>(null);
@@ -148,6 +172,8 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   const detectionRunning = useRef(false);
   // Hysteresis: track how many consecutive frames had no detection
   const noDetectFrames   = useRef(0);
+  // Debug preview toggle, readable from the RAF loop without stale closures
+  const debugEnabledRef  = useRef(false);
 
   // ─── Worker init (once) ───────────────────────────────────────────────────
   useEffect(() => {
@@ -218,6 +244,8 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
 
           if (unmountedRef.current) return; // finally will reset detectionRunning
 
+          // 3b. Debug preview of the edge map OpenCV used on this frame
+          if (debugEnabledRef.current) paintDebugMask(debugRef?.current ?? null, detResult.debugMask);
           // 4. Validate quadrilateral (already smoothed via 3–5 frame EMA in worker)
           const rawCorners = detResult.corners;
           const isHeld = !!detResult.isHeldFrame;
@@ -482,6 +510,15 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     captureCtrlRef.current.setEnabled(enabled);
   }, []);
 
+  const toggleDebug = useCallback(() => {
+    const next = !debugEnabledRef.current;
+    debugEnabledRef.current = next;
+    setDebugEnabled(next);
+    workerBridgeRef.current.setDebug(next);
+    if (!next) paintDebugMask(debugRef?.current ?? null, undefined);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const resetAutoCapture = useCallback(() => {
     captureInFlight.current = false;
     stabilityRef.current.reset();
@@ -512,6 +549,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       cameraError,
       autoCaptureEnabled: autoEnabled,
       activeBackend,
+      debugEnabled,
     },
     actions: {
       openCamera:        handleOpenCamera,
@@ -521,6 +559,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       toggleFlash,
       toggleAutoCapture,
       resetAutoCapture,
+      toggleDebug,
     },
   };
 }

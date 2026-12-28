@@ -229,13 +229,54 @@ function computeAdaptiveCannyThresholds(grayMat: any, sigma = 0.33): { low: numb
 // ─── Geometry & strict validation helpers ─────────────────────────────────────
 
 function orderCorners(pts: Point[]): [Point, Point, Point, Point] {
-  const sums  = pts.map(p => p.x + p.y);
-  const diffs = pts.map(p => p.x - p.y);
-  const tl = pts[sums.indexOf(Math.min(...sums))];
-  const br = pts[sums.indexOf(Math.max(...sums))];
-  const tr = pts[diffs.indexOf(Math.max(...diffs))];
-  const bl = pts[diffs.indexOf(Math.min(...diffs))];
-  return [tl, tr, br, bl];
+  const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) / 4;
+  const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) / 4;
+  const sorted = [...pts].sort(
+    (a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx),
+  );
+  let tlIdx = 0;
+  let minSum = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const s = sorted[i].x + sorted[i].y;
+    if (s < minSum) { minSum = s; tlIdx = i; }
+  }
+  const ordered: [Point, Point, Point, Point] = [
+    sorted[tlIdx],
+    sorted[(tlIdx + 1) % 4],
+    sorted[(tlIdx + 2) % 4],
+    sorted[(tlIdx + 3) % 4],
+  ];
+  const cross =
+    (ordered[1].x - ordered[0].x) * (ordered[3].y - ordered[0].y) -
+    (ordered[1].y - ordered[0].y) * (ordered[3].x - ordered[0].x);
+  if (cross < 0) {
+    return [ordered[0], ordered[3], ordered[2], ordered[1]];
+  }
+  return ordered;
+}
+
+function reconstructFourCornersFromPolygon(poly: Point[]): Point[] | null {
+  const n = poly.length;
+  if (n < 5 || n > 7) return null;
+  const edges = [];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n];
+    edges.push({ idx: i, a, b, len: Math.hypot(b.x - a.x, b.y - a.y) });
+  }
+  const top4 = [...edges].sort((x, y) => y.len - x.len).slice(0, 4).sort((x, y) => x.idx - y.idx);
+  const corners: Point[] = [];
+  for (let i = 0; i < 4; i++) {
+    const e1 = top4[i], e2 = top4[(i + 1) % 4];
+    const x1 = e1.a.x, y1 = e1.a.y, x2 = e1.b.x, y2 = e1.b.y;
+    const x3 = e2.a.x, y3 = e2.a.y, x4 = e2.b.x, y4 = e2.b.y;
+    const denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+    if (Math.abs(denom) < 1e-3) return null;
+    const px = ((x1 * y2 - y1 * x2) * (x3 - x4) - (x1 - x2) * (x3 * y4 - y3 * x4)) / denom;
+    const py = ((x1 * y2 - y1 * x2) * (y3 - y4) - (y1 - y2) * (x3 * y4 - y3 * x4)) / denom;
+    if (!isFinite(px) || !isFinite(py)) return null;
+    corners.push({ x: px, y: py });
+  }
+  return corners;
 }
 
 function quadArea(pts: Point[]): number {
@@ -401,6 +442,7 @@ function collectCandidatesFromMap(
 
     for (let i = 0; i < contours.size(); i++) {
       const contour = contours.get(i);
+      const hull    = new cv.Mat();
       try {
         const area = cv.contourArea(contour);
         if (area < minArea) continue;
@@ -423,6 +465,35 @@ function collectCandidatesFromMap(
             }
           } finally {
             approx.delete();
+          }
+        }
+
+        if (!rawPts) {
+          cv.convexHull(contour, hull, false, true);
+          const hullArea = cv.contourArea(hull);
+          const solidity = hullArea > 0 ? area / hullArea : 0;
+          if (solidity >= 0.78 && hullArea <= frameArea * 0.88) {
+            const hullPeri = cv.arcLength(hull, true);
+            for (const epsFactor of [0.02, 0.03, 0.04]) {
+              const approx = new cv.Mat();
+              try {
+                cv.approxPolyDP(hull, approx, epsFactor * hullPeri, true);
+                if (approx.rows === 4) {
+                  rawPts = [0, 1, 2, 3].map(r => ({ x: approx.intAt(r, 0), y: approx.intAt(r, 1) }));
+                  break;
+                }
+                if (approx.rows >= 5 && approx.rows <= 7) {
+                  const polyPts: Point[] = [];
+                  for (let r = 0; r < approx.rows; r++) {
+                    polyPts.push({ x: approx.intAt(r, 0), y: approx.intAt(r, 1) });
+                  }
+                  const fitted = reconstructFourCornersFromPolygon(polyPts);
+                  if (fitted) { rawPts = fitted; break; }
+                }
+              } finally {
+                approx.delete();
+              }
+            }
           }
         }
 
@@ -510,6 +581,7 @@ function collectCandidatesFromMap(
           });
         }
       } finally {
+        hull.delete();
         contour.delete();
       }
     }
@@ -543,24 +615,32 @@ function runOpenCVDetection(img: HTMLImageElement): DetectionResult {
   try {
     const src = track(cv.imread(canvas));
 
-    // 1. Luminance + CLAHE + GaussianBlur + Adaptive Canny
+    // 1. Luminance + Text-Erasing Morphology (11×11) + CLAHE + Adaptive Canny
     const gray = track(new cv.Mat());
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+
+    const kernelText = track(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(11, 11)));
+    const textFree   = track(new cv.Mat());
+    cv.morphologyEx(gray, textFree, cv.MORPH_CLOSE, kernelText);
 
     const claheGray = track(new cv.Mat());
     if (typeof cv.CLAHE === 'function') {
       const clahe = track(new cv.CLAHE(2.0, new cv.Size(8, 8)));
-      clahe.apply(gray, claheGray);
+      clahe.apply(textFree, claheGray);
     } else {
-      gray.copyTo(claheGray);
+      textFree.copyTo(claheGray);
     }
 
     const blurredGray = track(new cv.Mat());
     cv.GaussianBlur(claheGray, blurredGray, new cv.Size(5, 5), 0);
 
     const grayThresh = computeAdaptiveCannyThresholds(blurredGray, 0.33);
-    const edgesGray  = track(new cv.Mat());
-    cv.Canny(blurredGray, edgesGray, grayThresh.low, grayThresh.high);
+    const edgesGrayAdapt = track(new cv.Mat());
+    const edgesGrayLow   = track(new cv.Mat());
+    const edgesGray      = track(new cv.Mat());
+    cv.Canny(blurredGray, edgesGrayAdapt, grayThresh.low, grayThresh.high);
+    cv.Canny(blurredGray, edgesGrayLow, 10, 28);
+    cv.bitwise_or(edgesGrayAdapt, edgesGrayLow, edgesGray);
 
     // 2. Color-opponent channels: HSV Saturation (S) + CIELAB (b*)
     const rgb = track(new cv.Mat());

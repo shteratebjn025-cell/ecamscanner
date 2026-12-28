@@ -47,6 +47,7 @@ export class ScannerWorkerBridge {
   });
   private fallbackLastConf = 0;
   private fallbackLastStatus: DetectionStatus = 'not-found';
+  private debugEnabled = false;
   private latestStatus: HybridDetectorStatus | null = null;
   private statusListeners = new Set<(status: HybridDetectorStatus) => void>();
   private settingsListener: ((e: Event) => void) | null = null;
@@ -74,6 +75,7 @@ export class ScannerWorkerBridge {
             this.worker?.removeEventListener('message', onReady);
             this.worker?.addEventListener('message', (e) => this.onMessage(e));
             this.setMode(getDetectionMode());
+            if (this.debugEnabled) this.setDebug(true);
             this.bindSettingsSync();
             resolve();
           }
@@ -164,6 +166,15 @@ export class ScannerWorkerBridge {
     this.fallbackSmoother.reset();
     if (this.worker && this.ready) {
       const msg: ScanWorkerIncoming = { type: 'SET_MODE', jobId: '', mode };
+      try { this.worker.postMessage(msg); } catch { /* ignore */ }
+    }
+  }
+
+  /** Toggle the OpenCV edge-map debug preview (temporary diagnostic). */
+  setDebug(enabled: boolean): void {
+    this.debugEnabled = enabled;
+    if (this.worker && this.ready) {
+      const msg: ScanWorkerIncoming = { type: 'SET_DEBUG', jobId: '', debug: enabled };
       try { this.worker.postMessage(msg); } catch { /* ignore */ }
     }
   }

@@ -19,6 +19,7 @@ import {
   FlipHorizontal,
   ScanLine,
   Camera,
+  Bug,
 } from 'lucide-react';
 import Button from '@/components/ui/Button';
 import LoadingSpinner from '@/components/ui/LoadingSpinner';
@@ -75,6 +76,7 @@ export default function CameraView({
 }: CameraViewProps) {
   const videoRef   = useRef<HTMLVideoElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
+  const debugRef   = useRef<HTMLCanvasElement>(null);
 
   // Start loading OpenCV.js in background as soon as scanner opens.
   // It will be ready by the time user takes a photo.
@@ -83,6 +85,7 @@ export default function CameraView({
   const { state, actions } = useRealtimeScanner({
     videoRef,
     overlayRef,
+    debugRef,
     onCapture: (dataUrl, crop) => onCapture(dataUrl, crop),
     onError:   (err) => console.warn('[CameraView] camera error', err),
   });
@@ -101,6 +104,7 @@ export default function CameraView({
     cameraError,
     autoCaptureEnabled,
     activeBackend,
+    debugEnabled,
   } = state;
 
   const backendBadge =
@@ -108,7 +112,9 @@ export default function CameraView({
       ? { label: 'AI · WebGPU', cls: 'bg-emerald-500/80 text-white' }
       : activeBackend === 'onnx-wasm'
         ? { label: 'AI · WASM', cls: 'bg-indigo-500/80 text-white' }
-        : { label: 'OpenCV', cls: 'bg-black/50 text-white/75' };
+        : activeBackend === 'opencv'
+          ? { label: 'OpenCV', cls: 'bg-black/50 text-white/85' }
+          : { label: 'OpenCV…', cls: 'bg-black/50 text-white/55' };
 
   const label = statusLabel(scanState, stableFrames, stableDurationMs, hint, autoCaptureEnabled);
 
@@ -128,6 +134,13 @@ export default function CameraView({
         autoPlay
       />
 
+      {/* Debug edge-map preview (temporary). Same object-cover geometry as the video. */}
+      <canvas
+        ref={debugRef}
+        className={`absolute inset-0 w-full h-full object-cover pointer-events-none opacity-70 ${
+          viewState !== 'active' || !debugEnabled ? 'hidden' : ''
+        }`}
+      />
       {/* Overlay canvas */}
       <canvas
         ref={overlayRef}
@@ -233,6 +246,17 @@ export default function CameraView({
                 {autoCaptureEnabled ? 'Auto' : 'Manual'}
               </button>
 
+              {/* Debug toggle (temporary) */}
+              <button
+                onClick={actions.toggleDebug}
+                className={`p-2.5 rounded-full backdrop-blur-sm ${
+                  debugEnabled ? 'bg-fuchsia-500/80 text-white' : 'bg-black/50 text-white/60'
+                }`}
+                aria-label={debugEnabled ? 'Sembunyikan debug tepi' : 'Tampilkan debug tepi'}
+                aria-pressed={debugEnabled}
+              >
+                <Bug size={18} />
+              </button>
               {flashAvailable && (
                 <button
                   onClick={actions.toggleFlash}
@@ -255,6 +279,14 @@ export default function CameraView({
             </div>
           </div>
 
+          {debugEnabled && (
+            <div className="absolute top-28 left-3 z-20 pointer-events-none bg-black/70 rounded-lg px-2.5 py-1.5 text-[10px] leading-tight text-white/85 space-y-0.5">
+              <p><span className="text-red-400">■</span> Abu-abu / CLAHE</p>
+              <p><span className="text-green-400">■</span> Warna (S, L, b)</p>
+              <p><span className="text-blue-400">■</span> Hasil MORPH_CLOSE</p>
+              <p className="text-white/50">Hanya tampil saat OpenCV aktif</p>
+            </div>
+          )}
           {/* Quality hint (blur / lighting) */}
           {state.quality?.hint && scanState === 'stabilizing' && (
             <div className="absolute top-32 left-0 right-0 flex justify-center z-20 pointer-events-none px-6">

@@ -10,6 +10,13 @@
 
 import type { CropRegion, Point } from '@/types';
 
+// ─── Shared thresholds ────────────────────────────────────────────────────────
+
+/** Minimum quad area as a fraction of the frame. Small receipts must pass. */
+export const MIN_QUAD_AREA_RATIO = 0.03;
+/** Maximum |cos| of any interior angle (0.72 ≈ 44°..136°); crumpled paper is not a perfect rectangle. */
+export const MAX_QUAD_ANGLE_COS = 0.72;
+
 // ─── Cross product sign ───────────────────────────────────────────────────────
 
 function cross(o: Point, a: Point, b: Point): number {
@@ -59,10 +66,10 @@ export function validateQuadrilateral(
     if (Math.hypot(b.x - a.x, b.y - a.y) < 10) return false;
   }
 
-  // 5. Area must be between 5% and 90% of the frame
+  // 5. Area must be between MIN_QUAD_AREA_RATIO and 90% of the frame (allows small receipts & ID cards)
   const area = quadArea(pts);
   const frameArea = videoW * videoH;
-  if (area < frameArea * 0.05 || area > frameArea * 0.90) return false;
+  if (area < frameArea * MIN_QUAD_AREA_RATIO || area > frameArea * 0.90) return false;
 
   // 6. Aspect ratio & opposite-side perspective foreshortening must be sane
   const topW    = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -77,10 +84,10 @@ export function validateQuadrilateral(
   const avgW    = (topW + bottomW) / 2;
   const avgH    = (leftH + rightH) / 2;
   const ar = avgW / avgH;
-  if (ar < 0.22 || ar > 4.5) return false;
+  if (ar < 0.18 || ar > 5.2) return false;
 
-  // 7. Interior angles must be reasonably close to 90° (within ~48°..132°)
-  if (maxInteriorAngleCosine(pts) > 0.67) return false;
+  // 7. Interior angles must be reasonably close to 90° (within ~44°..136°)
+  if (maxInteriorAngleCosine(pts) > MAX_QUAD_ANGLE_COS) return false;
 
   // 8. No corner is glued to the frame boundary (not the camera viewport edge itself)
   const margin = Math.min(videoW, videoH) * 0.01;
@@ -91,6 +98,50 @@ export function validateQuadrilateral(
   }
 
   return true;
+}
+
+/**
+ * Additive confidence adjustment based on where a quad sits in the frame.
+ *
+ * - Bonus (up to +0.08) when the centroid is near the frame centre.
+ * - Penalty (up to -0.30) when the centroid lies in the top or bottom 25% of
+ *   the frame. This is where laptop keyboard rows and other background clutter
+ *   appear, while a document the user is aiming at sits near the centre.
+ * - Small penalty (up to -0.06) when the bounding box hugs the top or bottom edge.
+ *   This stays small so a large document that fills the frame is not rejected.
+ *
+ * @returns A value in roughly [-0.36, +0.08] to add to the base confidence.
+ */
+export function positionAdjustment(pts: Point[], frameW: number, frameH: number): number {
+  if (pts.length === 0 || frameW <= 0 || frameH <= 0) return 0;
+
+  let cx = 0, cy = 0, minY = Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    cx += p.x;
+    cy += p.y;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  cx /= pts.length;
+  cy /= pts.length;
+
+  const dx = (cx - frameW / 2) / (frameW / 2);
+  const dy = (cy - frameH / 2) / (frameH / 2);
+  const dist = Math.min(1, Math.hypot(dx, dy) / Math.SQRT2);
+  const centerBonus = 0.08 * (1 - dist);
+
+  const ZONE = 0.25;
+  const cyN = cy / frameH;
+  let centroidPenalty = 0;
+  if (cyN < ZONE) centroidPenalty = 0.30 * ((ZONE - cyN) / ZONE);
+  else if (cyN > 1 - ZONE) centroidPenalty = 0.30 * ((cyN - (1 - ZONE)) / ZONE);
+
+  const HUG = 0.08;
+  const topHug    = Math.max(0, (HUG - minY / frameH) / HUG);
+  const bottomHug = Math.max(0, (HUG - (1 - maxY / frameH)) / HUG);
+  const hugPenalty = 0.06 * Math.max(topHug, bottomHug);
+
+  return centerBonus - centroidPenalty - hugPenalty;
 }
 
 /**

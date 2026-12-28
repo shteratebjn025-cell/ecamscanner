@@ -34,6 +34,14 @@ export type DetectionStatus =
   | 'ready'
   | 'capturing';
 
+/** Edge-map visualisation produced by the OpenCV detector when debug mode is on. */
+export interface DebugMask {
+  width: number;
+  height: number;
+  /** RGBA pixels, width × height × 4. */
+  data: Uint8ClampedArray;
+}
+
 export interface RealtimeDetectionResult {
   /** Whether a valid quadrilateral was found on this frame (or held across transient miss). */
   found: boolean;
@@ -47,6 +55,8 @@ export interface RealtimeDetectionResult {
   isHeldFrame?: boolean;
   /** Which detector backend produced this result. */
   backend?: ActiveDetectorBackend;
+  /** Edge/mask preview. Only present when debug mode is enabled and OpenCV ran this frame. */
+  debugMask?: DebugMask;
 }
 
 // ─── Stability ────────────────────────────────────────────────────────────────
@@ -133,7 +143,7 @@ export interface CaptureResult {
 
 // ─── Worker protocol ──────────────────────────────────────────────────────────
 
-export type ScanWorkerIncomingType = 'DETECT' | 'SET_MODE' | 'RESET' | 'CANCEL' | 'DISPOSE';
+export type ScanWorkerIncomingType = 'DETECT' | 'SET_MODE' | 'SET_DEBUG' | 'RESET' | 'CANCEL' | 'DISPOSE';
 export type ScanWorkerOutgoingType = 'RESULT' | 'STATUS' | 'ERROR' | 'READY';
 
 export interface ScanWorkerIncoming {
@@ -141,6 +151,8 @@ export interface ScanWorkerIncoming {
   jobId: string;
   /** Detection mode update for SET_MODE messages. */
   mode?: DetectionMode;
+  /** Debug overlay toggle for SET_DEBUG messages. */
+  debug?: boolean;
   /** ImageData transferred from the main thread for DETECT messages. */
   imageData?: ImageData;
   /** Proxy frame dimensions. */
