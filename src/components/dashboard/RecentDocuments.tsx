@@ -49,7 +49,7 @@ export default function RecentDocuments({ onReopen }: RecentDocumentsProps) {
     return (
       <div className="mt-6 px-4 text-center">
         <div className="bg-white rounded-2xl p-8 shadow-sm border border-gray-100">
-          <FileText size={48} className="mx-auto text-gray-300 mb-3" />
+          <FileText size={48} className="mx-auto text-gray-300 mb-3 animate-float" />
           <p className="text-gray-500 text-sm">Belum ada dokumen tersimpan</p>
           <p className="text-gray-400 text-xs mt-1">Scan dokumen pertama Anda</p>
         </div>
@@ -64,11 +64,12 @@ export default function RecentDocuments({ onReopen }: RecentDocumentsProps) {
         <span className="text-xs text-gray-400">{docs.length} dokumen</span>
       </div>
       <div className="space-y-2">
-        {docs.map((doc) => (
+        {docs.map((doc, i) => (
           <div
             key={doc.id}
             onClick={() => onReopen(doc)}
-            className="bg-white rounded-xl p-3 shadow-sm border border-gray-100 flex items-center gap-3 cursor-pointer active:bg-gray-50"
+            className="anim-in lift bg-white rounded-xl p-3 shadow-sm border border-gray-100 flex items-center gap-3 cursor-pointer"
+            style={{ '--i': Math.min(i, 8) } as React.CSSProperties}
           >
             {doc.thumbnail ? (
               // eslint-disable-next-line @next/next/no-img-element

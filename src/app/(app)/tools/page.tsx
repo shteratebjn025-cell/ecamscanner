@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ChevronLeft, ShieldCheck } from 'lucide-react';
 import AppShell from '@/components/layout/AppShell';
@@ -8,7 +9,16 @@ import { CATEGORY_TABS, TOOLS, type CategoryFilter } from '@/components/tools/re
 import { cn } from '@/lib/utils/cn';
 
 export default function ToolsPage() {
-  const [activeToolId, setActiveToolId] = useState<string | null>(null);
+  return (
+    <Suspense fallback={null}>
+      <ToolsContent />
+    </Suspense>
+  );
+}
+
+function ToolsContent() {
+  const initialTool = useSearchParams().get('tool');
+  const [activeToolId, setActiveToolId] = useState<string | null>(initialTool);
   const [category, setCategory] = useState<CategoryFilter>('all');
 
   const activeTool = TOOLS.find((t) => t.id === activeToolId) ?? null;

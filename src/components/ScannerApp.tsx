@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import AppShell from '@/components/layout/AppShell';
 import RecentDocuments from '@/components/dashboard/RecentDocuments';
+import DashboardTools from '@/components/dashboard/DashboardTools';
 import CameraView from '@/components/scanner/CameraView';
 import CropEditor from '@/components/scanner/CropEditor';
 import ImageEditor from '@/components/scanner/ImageEditor';
@@ -267,10 +268,10 @@ export default function ScannerApp() {
       {globalOverlays}
 
       {/* Header */}
-      <header className="bg-white border-b border-gray-100 px-4 py-4 safe-area-pt">
+      <header className="bg-white/80 backdrop-blur border-b border-gray-100 px-4 py-4 safe-area-pt sticky top-0 z-20 anim-in">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="bg-blue-600 p-2 rounded-xl">
+            <div className="hero-gradient p-2 rounded-xl shadow-md shadow-blue-200 pulse-ring">
               <ScanLine size={20} className="text-white" />
             </div>
             <div>
@@ -292,10 +293,10 @@ export default function ScannerApp() {
       </header>
 
       {/* Main scan button */}
-      <div className="px-4 pt-5 pb-4">
+      <div className="px-4 pt-5 pb-4 anim-in" style={{ '--i': 1 } as React.CSSProperties}>
         <button
           onClick={handleScanButton}
-          className="w-full bg-blue-600 text-white rounded-2xl p-5 flex items-center justify-between shadow-lg shadow-blue-200 active:scale-[0.98] transition-transform"
+          className="sweep relative overflow-hidden w-full hero-gradient text-white rounded-2xl p-5 flex items-center justify-between shadow-lg shadow-blue-300/60 hover:shadow-xl hover:-translate-y-0.5 active:scale-[0.97] transition-all duration-200"
         >
           <div className="text-left">
             <p className="font-bold text-lg">
@@ -307,19 +308,19 @@ export default function ScannerApp() {
                 : 'Kamera atau upload gambar'}
             </p>
           </div>
-          <div className="bg-white/20 p-3 rounded-xl">
+          <div className="bg-white/20 p-3 rounded-xl animate-float">
             <Camera size={28} className="text-white" />
           </div>
         </button>
       </div>
 
       {/* Quick actions */}
-      <div className="px-4 pb-4 grid grid-cols-2 gap-3">
+      <div className="px-4 pb-4 grid grid-cols-2 gap-3 anim-in" style={{ '--i': 2 } as React.CSSProperties}>
         <button
           onClick={() => setStep('camera')}
-          className="bg-white rounded-2xl p-4 border border-gray-100 shadow-sm flex items-center gap-3 active:bg-gray-50"
+          className="lift bg-white rounded-2xl p-4 border border-gray-100 shadow-sm flex items-center gap-3"
         >
-          <div className="bg-blue-50 p-2.5 rounded-xl">
+          <div className="lift-icon bg-blue-50 p-2.5 rounded-xl">
             <Camera size={20} className="text-blue-600" />
           </div>
           <div className="text-left">
@@ -330,9 +331,9 @@ export default function ScannerApp() {
 
         <button
           onClick={handleSelectGallery}
-          className="bg-white rounded-2xl p-4 border border-gray-100 shadow-sm flex items-center gap-3 active:bg-gray-50"
+          className="lift bg-white rounded-2xl p-4 border border-gray-100 shadow-sm flex items-center gap-3"
         >
-          <div className="bg-green-50 p-2.5 rounded-xl">
+          <div className="lift-icon bg-green-50 p-2.5 rounded-xl">
             <Upload size={20} className="text-green-600" />
           </div>
           <div className="text-left">
@@ -343,22 +344,22 @@ export default function ScannerApp() {
       </div>
 
       {/* Features banner */}
-      <div className="mx-4 mb-4 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-2xl p-4 border border-blue-100">
+      <div className="anim-in mx-4 mb-4 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-2xl p-4 border border-blue-100" style={{ '--i': 3 } as React.CSSProperties}>
         <div className="grid grid-cols-3 gap-2 text-center">
           <div className="flex flex-col items-center gap-1">
-            <div className="bg-white p-2 rounded-xl shadow-sm">
+            <div className="bg-white p-2 rounded-xl shadow-sm animate-float">
               <Shield size={18} className="text-blue-600" />
             </div>
             <span className="text-xs text-gray-600 font-medium">No Watermark</span>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <div className="bg-white p-2 rounded-xl shadow-sm">
+            <div className="bg-white p-2 rounded-xl shadow-sm animate-float">
               <Zap size={18} className="text-yellow-500" />
             </div>
             <span className="text-xs text-gray-600 font-medium">Gratis</span>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <div className="bg-white p-2 rounded-xl shadow-sm">
+            <div className="bg-white p-2 rounded-xl shadow-sm animate-float">
               <FileText size={18} className="text-green-600" />
             </div>
             <span className="text-xs text-gray-600 font-medium">Export PDF</span>
@@ -366,6 +367,8 @@ export default function ScannerApp() {
         </div>
       </div>
 
+      {/* All PDF tools */}
+      <DashboardTools />
       {/* Recent documents */}
       <RecentDocuments onReopen={(doc) => setReopenDoc(doc)} />
       <div className="h-6" />
