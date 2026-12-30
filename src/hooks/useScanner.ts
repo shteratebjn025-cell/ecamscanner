@@ -308,7 +308,7 @@ export function useScanner() {
     });
   }, []);
 
-  const handleGalleryFiles = useCallback(async (files: FileList) => {
+  const handleGalleryFiles = useCallback(async (files: FileList | File[]) => {
     // Process all files, not just the first
     const fileArray = Array.from(files);
     if (fileArray.length === 0) return;

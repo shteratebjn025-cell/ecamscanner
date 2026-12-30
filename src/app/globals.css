@@ -180,3 +180,12 @@ html { scroll-behavior: smooth; }
   .hero-gradient, .pulse-ring, .sweep::after, .pop-in { animation: none; }
   .lift, .lift-icon { transition: none; }
 }
+
+/* ─── App shell background: grid tipis seperti landing ───────────────────── */
+.app-bg {
+  background-color: #f8fafc;
+  background-size: 32px 32px;
+  background-image:
+    linear-gradient(to right, rgb(226 232 240 / 0.45) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(226 232 240 / 0.45) 1px, transparent 1px);
+}

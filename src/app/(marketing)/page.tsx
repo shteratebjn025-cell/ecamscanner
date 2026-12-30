@@ -3,6 +3,8 @@ import Link from 'next/link';
 import Reveal from '@/components/landing/Reveal';
 import TiltCard from '@/components/landing/TiltCard';
 import HeroCompare from '@/components/landing/HeroCompare';
+import { NavActions, SessionLink } from '@/components/landing/SessionLink';
+import LandingTools from '@/components/landing/LandingTools';
 import StepsDemo from '@/components/landing/StepsDemo';
 import Faq, { type FaqItem } from '@/components/landing/Faq';
 import {
@@ -48,6 +50,7 @@ const TRUST_BADGES = [
 
 const NAV = [
   { href: '#fitur', label: 'Fitur' },
+  { href: '#tools', label: 'Tools PDF' },
   { href: '#demo', label: 'Demo Interaktif' },
   { href: '#cara-kerja', label: 'Cara Kerja' },
   { href: '#faq', label: 'FAQ' },
@@ -78,15 +81,7 @@ export default function LandingPage() {
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <Link href="/login" className="hidden rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:text-brand-600 sm:inline-flex">
-              Masuk
-            </Link>
-            <Link href="/app" className="btn-shimmer inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-blue-500/25 transition-all hover:-translate-y-0.5 hover:bg-brand-700 sm:px-5">
-              <span>Mulai Scan Gratis</span>
-              <ArrowRightIcon className="hidden h-4 w-4 sm:block" />
-            </Link>
-          </div>
+          <NavActions />
         </div>
       </header>
 
@@ -112,10 +107,12 @@ export default function LandingPage() {
                 </p>
 
                 <div className="mb-10 flex flex-col items-center justify-center gap-3.5 sm:flex-row lg:justify-start">
-                  <Link href="/app" className="btn-shimmer inline-flex w-full items-center justify-center gap-2.5 rounded-2xl bg-brand-600 px-7 py-3.5 font-semibold text-white shadow-glow transition-all hover:-translate-y-0.5 hover:bg-brand-700 sm:w-auto">
-                    <CameraIcon className="h-5 w-5" />
-                    Mulai Scan Sekarang
-                  </Link>
+                  <SessionLink
+                    href="/app"
+                    className="btn-shimmer inline-flex w-full items-center justify-center gap-2.5 rounded-2xl bg-brand-600 px-7 py-3.5 font-semibold text-white shadow-glow transition-all hover:-translate-y-0.5 hover:bg-brand-700 sm:w-auto"
+                    guest={<><CameraIcon className="h-5 w-5" />Mulai Scan Sekarang</>}
+                    member={<><CameraIcon className="h-5 w-5" />Lanjut ke Dashboard</>}
+                  />
                   <a href="#demo-interaktif" className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-6 py-3.5 font-semibold text-slate-700 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-slate-50 sm:w-auto">
                     <PlayIcon className="h-5 w-5 text-brand-600" />
                     Coba Demo Interaktif
@@ -230,16 +227,30 @@ export default function LandingPage() {
                       <p className="max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base">Opsional. Masuk dengan Google untuk mencadangkan dokumen ke cloud. Buat organisasi, undang rekan kerja, dan pisahkan dokumen per workspace dengan data yang terisolasi antar tim.</p>
                     </div>
                   </div>
-                  <Link href="/login" className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-slate-50">
-                    Masuk dengan Google
-                    <ArrowRightIcon className="h-4 w-4" />
-                  </Link>
+                  <SessionLink
+                    href="/login"
+                    memberHref="/settings"
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-slate-50"
+                    guest={<>Masuk dengan Google<ArrowRightIcon className="h-4 w-4" /></>}
+                    member={<>Kelola Workspace<ArrowRightIcon className="h-4 w-4" /></>}
+                  />
                 </div>
               </TiltCard>
             </div>
           </div>
         </section>
 
+        {/* TOOLS PDF */}
+        <section id="tools" className="scroll-mt-16 bg-[#F8FAFC] py-20">
+          <div className="mx-auto max-w-6xl px-4 sm:px-6">
+            <Reveal className="mx-auto mb-10 max-w-2xl text-center">
+              <span className="mb-3 inline-block rounded-full bg-violet-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-violet-600">Tools PDF</span>
+              <h2 className="mb-4 font-display text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">Lebih dari Sekadar Scan: 15 Tools PDF Gratis</h2>
+              <p className="text-base text-slate-600 sm:text-lg">Gabung, pisah, kompres, OCR, tanda tangan, sampai sensor data. Semua diproses di browser, file tidak dikirim ke server.</p>
+            </Reveal>
+            <Reveal><LandingTools /></Reveal>
+          </div>
+        </section>
         {/* CARA KERJA */}
         <section id="cara-kerja" className="bg-[#F8FAFC] py-20">
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
@@ -271,10 +282,12 @@ export default function LandingPage() {
               <div className="relative z-10 mx-auto max-w-2xl">
                 <h2 className="mb-4 font-display text-2xl font-extrabold tracking-tight text-white sm:text-4xl">Siap Merapikan Dokumen Pertama Anda?</h2>
                 <p className="mb-8 text-sm text-blue-100 sm:text-base">Buka ECamScanner sekarang langsung dari browser ponsel atau laptop Anda. Cepat, ringan, dan bebas watermark.</p>
-                <Link href="/app" className="btn-shimmer inline-flex items-center gap-2.5 rounded-2xl bg-white px-8 py-4 font-bold text-brand-600 shadow-lg transition-all hover:-translate-y-0.5 hover:bg-blue-50">
-                  <CameraIcon className="h-5 w-5" />
-                  Mulai Scan Sekarang
-                </Link>
+                <SessionLink
+                  href="/app"
+                  className="btn-shimmer inline-flex items-center gap-2.5 rounded-2xl bg-white px-8 py-4 font-bold text-brand-600 shadow-lg transition-all hover:-translate-y-0.5 hover:bg-blue-50"
+                  guest={<><CameraIcon className="h-5 w-5" />Mulai Scan Sekarang</>}
+                  member={<><CameraIcon className="h-5 w-5" />Buka Dashboard</>}
+                />
               </div>
             </div>
           </Reveal>
@@ -293,9 +306,10 @@ export default function LandingPage() {
           </div>
           <div className="flex items-center gap-6 text-xs font-medium text-slate-500">
             <a href="#fitur" className="transition-colors hover:text-brand-600">Fitur</a>
+            <a href="#tools" className="transition-colors hover:text-brand-600">Tools</a>
             <a href="#cara-kerja" className="transition-colors hover:text-brand-600">Cara Kerja</a>
             <a href="#faq" className="transition-colors hover:text-brand-600">FAQ</a>
-            <Link href="/login" className="transition-colors hover:text-brand-600">Masuk</Link>
+            <SessionLink href="/login" memberHref="/settings" className="transition-colors hover:text-brand-600" guest="Masuk" member="Akun Saya" />
             <Link href="/app" className="transition-colors hover:text-brand-600">Buka Aplikasi</Link>
           </div>
         </div>

@@ -1,109 +1,94 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { FileText, Trash2, ChevronRight } from 'lucide-react';
-import { getAllDocumentsEverywhere, deleteDocument } from '@/lib/storage/documents';
+import Link from 'next/link';
+import { ArrowRight, FileText, ScanLine, Trash2 } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import type { DocumentRecord } from '@/types';
-import { formatDateTime } from '@/lib/utils/date';
-import Button from '@/components/ui/Button';
+import { estimateDocumentBytes } from '@/lib/documents/size';
+import { formatRelative } from '@/lib/utils/date';
+import { formatBytes } from '@/lib/utils/format';
 
 interface RecentDocumentsProps {
+  docs: DocumentRecord[];
+  loading: boolean;
   onReopen: (doc: DocumentRecord) => void;
+  onDelete: (id: string) => void;
+  onScan: () => void;
 }
 
-export default function RecentDocuments({ onReopen }: RecentDocumentsProps) {
-  const [docs, setDocs] = useState<DocumentRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  async function load() {
-    setLoading(true);
-    try {
-      const all = await getAllDocumentsEverywhere();
-      setDocs(all);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // eslint-disable-next-line react-hooks/set-state-in-effect, react-hooks/exhaustive-deps
-  useEffect(() => { load(); }, []);
-
-  async function handleDelete(id: string, e: React.MouseEvent) {
+export default function RecentDocuments({ docs, loading, onReopen, onDelete, onScan }: RecentDocumentsProps) {
+  function handleDelete(id: string, e: React.MouseEvent) {
     e.stopPropagation();
-    if (!confirm('Hapus dokumen ini?')) return;
-    await deleteDocument(id);
-    setDocs((prev) => prev.filter((d) => d.id !== id));
-  }
-
-  if (loading) {
-    return (
-      <div className="mt-4 px-4">
-        <div className="h-4 bg-gray-200 rounded w-32 mb-3 animate-pulse" />
-        {[1, 2].map((i) => (
-          <div key={i} className="h-16 bg-gray-200 rounded-xl mb-2 animate-pulse" />
-        ))}
-      </div>
-    );
-  }
-
-  if (docs.length === 0) {
-    return (
-      <div className="mt-6 px-4 text-center">
-        <div className="bg-white rounded-2xl p-8 shadow-sm border border-gray-100">
-          <FileText size={48} className="mx-auto text-gray-300 mb-3 animate-float" />
-          <p className="text-gray-500 text-sm">Belum ada dokumen tersimpan</p>
-          <p className="text-gray-400 text-xs mt-1">Scan dokumen pertama Anda</p>
-        </div>
-      </div>
-    );
+    if (confirm('Hapus dokumen ini?')) onDelete(id);
   }
 
   return (
-    <div className="mt-4 px-4">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="font-semibold text-gray-900 text-sm">Dokumen Terbaru</h2>
-        <span className="text-xs text-gray-400">{docs.length} dokumen</span>
+    <section aria-label="Dokumen terbaru" className="anim-in" style={{ '--i': 2 } as CSSProperties}>
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="font-display text-base font-bold text-slate-900">Dokumen Terbaru</h2>
+        {docs.length > 0 && (
+          <Link href="/documents" className="flex items-center gap-1 text-sm font-semibold text-blue-600 hover:text-blue-700">
+            Lihat Semua <ArrowRight size={15} />
+          </Link>
+        )}
       </div>
-      <div className="space-y-2">
-        {docs.map((doc, i) => (
-          <div
-            key={doc.id}
-            onClick={() => onReopen(doc)}
-            className="anim-in lift bg-white rounded-xl p-3 shadow-sm border border-gray-100 flex items-center gap-3 cursor-pointer"
-            style={{ '--i': Math.min(i, 8) } as React.CSSProperties}
+
+      {loading ? (
+        <div className="-mx-4 flex gap-3 overflow-hidden px-4 md:mx-0 md:grid md:grid-cols-3 md:px-0">
+          {[1, 2, 3].map((i) => <div key={i} className="h-52 w-60 shrink-0 animate-pulse rounded-2xl bg-slate-100 md:w-auto" />)}
+        </div>
+      ) : docs.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-10 text-center">
+          <span className="animate-float mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600"><ScanLine size={26} /></span>
+          <p className="font-display text-base font-bold text-slate-900">Belum ada dokumen</p>
+          <p className="mx-auto mt-1 max-w-xs text-sm text-slate-500">Scan dokumen pertama Anda dan hasilnya akan muncul di sini.</p>
+          <button
+            type="button"
+            onClick={onScan}
+            className="mt-4 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-blue-500/25 transition-all hover:bg-blue-700 active:scale-95"
           >
-            {doc.thumbnail ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={doc.thumbnail}
-                alt={doc.name}
-                className="w-12 h-14 object-cover rounded-lg bg-gray-100 flex-shrink-0"
-              />
-            ) : (
-              <div className="w-12 h-14 bg-gray-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                <FileText size={20} className="text-gray-400" />
+            Scan Sekarang
+          </button>
+        </div>
+      ) : (
+        <div className="scrollbar-hide -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 md:mx-0 md:grid md:grid-cols-3 md:overflow-visible md:px-0 md:pb-0">
+          {docs.slice(0, 6).map((doc, i) => (
+            <article
+              key={doc.id}
+              style={{ '--i': Math.min(i, 6) } as CSSProperties}
+              onClick={() => onReopen(doc)}
+              className="anim-in lift group w-60 shrink-0 cursor-pointer snap-start overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm md:w-auto"
+            >
+              <div className="relative aspect-[4/3] bg-slate-100">
+                {doc.thumbnail ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={doc.thumbnail} alt={doc.name} className="h-full w-full object-cover" />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-slate-300"><FileText size={36} /></div>
+                )}
+                <span className="absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-semibold text-slate-700 shadow-sm backdrop-blur">
+                  {doc.pageCount} hal.
+                </span>
               </div>
-            )}
-            <div className="flex-1 min-w-0">
-              <p className="font-medium text-gray-900 text-sm truncate">{doc.name}</p>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {doc.pageCount} halaman · {formatDateTime(doc.createdAt)}
-              </p>
-            </div>
-            <div className="flex items-center gap-1 flex-shrink-0">
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={(e) => handleDelete(doc.id, e)}
-                aria-label="Hapus dokumen"
-                className="text-red-400 hover:text-red-600 hover:bg-red-50 h-8 w-8"
-              >
-                <Trash2 size={16} />
-              </Button>
-              <ChevronRight size={16} className="text-gray-400" />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
+              <div className="flex items-start gap-2 p-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="truncate text-sm font-semibold text-slate-900" title={doc.name}>{doc.name}</h3>
+                  <p className="mt-0.5 truncate text-xs text-slate-500">
+                    {formatBytes(estimateDocumentBytes(doc))} · {formatRelative(doc.createdAt)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => handleDelete(doc.id, e)}
+                  aria-label={`Hapus ${doc.name}`}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-500"
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

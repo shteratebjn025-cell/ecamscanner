@@ -27,3 +27,17 @@ export function generateDocumentName(): string {
   const ss = String(now.getSeconds()).padStart(2, '0');
   return `Scan_${yyyy}-${mm}-${dd}_${hh}${min}${ss}`;
 }
+
+/** "Baru saja", "5 menit lalu", "Kemarin", atau tanggal singkat untuk yang lebih lama. */
+export function formatRelative(ms: number, now = Date.now()): string {
+  const diff = Math.max(0, now - ms);
+  const min = Math.floor(diff / 60_000);
+  if (min < 1) return 'Baru saja';
+  if (min < 60) return `${min} menit lalu`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} jam lalu`;
+  const day = Math.floor(hr / 24);
+  if (day === 1) return 'Kemarin';
+  if (day < 7) return `${day} hari lalu`;
+  return formatDate(ms);
+}

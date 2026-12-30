@@ -40,6 +40,11 @@ export default function DocumentsPage() {
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, []);
+  // Pencarian dari kotak cari global: /documents?q=kata
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('q');
+    if (q) setSearch(q);
+  }, []);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   async function handleDelete(id: string) {

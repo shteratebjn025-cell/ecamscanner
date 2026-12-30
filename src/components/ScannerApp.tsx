@@ -1,12 +1,8 @@
 'use client';
 import { useRef, useState, useEffect, useCallback } from 'react';
-import {
-  Camera, Upload, ScanLine, FileText, Zap, Shield,
-  ChevronRight, X,
-} from 'lucide-react';
+import { Camera, Upload, FileText, X } from 'lucide-react';
 import AppShell from '@/components/layout/AppShell';
-import RecentDocuments from '@/components/dashboard/RecentDocuments';
-import DashboardTools from '@/components/dashboard/DashboardTools';
+import DashboardHome from '@/components/dashboard/DashboardHome';
 import CameraView from '@/components/scanner/CameraView';
 import CropEditor from '@/components/scanner/CropEditor';
 import ImageEditor from '@/components/scanner/ImageEditor';
@@ -17,6 +13,9 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner';
 import Modal from '@/components/ui/Modal';
 import Button from '@/components/ui/Button';
 import { useScanner } from '@/hooks/useScanner';
+import { SCAN_EVENT } from '@/components/layout/useScanAction';
+import { pdfFileToImageFiles } from '@/lib/pdf/pdf-to-files';
+import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB, MAX_PAGES } from '@/constants';
 import type { DocumentRecord, OcrLayer, OcrStatus } from '@/types';
 
 export default function ScannerApp() {
@@ -45,7 +44,8 @@ export default function ScannerApp() {
   const [showExport,    setShowExport]    = useState(false);
   const [showOcr,       setShowOcr]       = useState(false);
   const [reopenDoc,     setReopenDoc]     = useState<DocumentRecord | null>(null);
-  const [sourceModal,   setSourceModal]   = useState(false);
+  const [pdfBusy,       setPdfBusy]       = useState<string | null>(null);
+  const [localError,    setLocalError]    = useState<string | null>(null);
 
   // Auto-dismiss errors after 4 s
   useEffect(() => {
@@ -54,17 +54,56 @@ export default function ScannerApp() {
     return () => clearTimeout(t);
   }, [state.error, clearError]);
 
-  function handleScanButton() {
-    if (state.pages.length > 0) setStep('pages');
-    else setSourceModal(true);
-  }
+  useEffect(() => {
+    if (!localError) return;
+    const t = setTimeout(() => setLocalError(null), 4000);
+    return () => clearTimeout(t);
+  }, [localError]);
 
-  function handleSelectCamera() { setSourceModal(false); setStep('camera'); }
-  function handleSelectGallery() { setSourceModal(false); fileInputRef.current?.click(); }
+  // Aksi cepat "Scan" dari navigasi: event (sudah di /app) atau ?aksi=kamera (dari halaman lain).
+  useEffect(() => {
+    const open = () => setStep('camera');
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('aksi') === 'kamera') {
+      window.history.replaceState(null, '', '/app');
+      open();
+    }
+    window.addEventListener(SCAN_EVENT, open);
+    return () => window.removeEventListener(SCAN_EVENT, open);
+  }, [setStep]);
+
+  function handleSelectGallery() { fileInputRef.current?.click(); }
+
+  /** Gambar langsung masuk alur scan; PDF dirender per halaman menjadi gambar dulu. */
+  const handleIncomingFiles = useCallback(async (files: File[]) => {
+    if (files.length === 0) return;
+    const isPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+    const images = files.filter((f) => !isPdf(f));
+    const pdfs = files.filter(isPdf);
+    const fromPdf: File[] = [];
+    if (pdfs.length > 0) {
+      setPdfBusy('Mengubah PDF menjadi gambar…');
+      try {
+        for (const pdf of pdfs) {
+          if (pdf.size > MAX_FILE_SIZE_BYTES) {
+            setLocalError(`Ukuran PDF melebihi ${MAX_FILE_SIZE_MB}MB.`);
+            continue;
+          }
+          fromPdf.push(...(await pdfFileToImageFiles(pdf, MAX_PAGES)));
+        }
+      } catch {
+        setLocalError('PDF tidak bisa dibaca. Pastikan file tidak rusak atau dikunci kata sandi.');
+      } finally {
+        setPdfBusy(null);
+      }
+    }
+    const all = [...images, ...fromPdf];
+    if (all.length > 0) await handleGalleryFiles(all);
+  }, [handleGalleryFiles]);
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const files = e.target.files;
-    if (files && files.length > 0) handleGalleryFiles(files);
+    if (files && files.length > 0) void handleIncomingFiles(Array.from(files));
     e.target.value = '';
   }
 
@@ -86,7 +125,7 @@ export default function ScannerApp() {
     <input
       ref={fileInputRef}
       type="file"
-      accept="image/jpeg,image/jpg,image/png,image/webp"
+      accept="image/jpeg,image/jpg,image/png,image/webp,application/pdf"
       multiple
       className="hidden"
       onChange={handleFileChange}
@@ -96,19 +135,19 @@ export default function ScannerApp() {
   // ─── Global overlays ─────────────────────────────────────────────────────
   const globalOverlays = (
     <>
-      {state.processing && (
+      {(state.processing || pdfBusy) && (
         <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center">
           <div className="bg-white rounded-2xl p-6 flex flex-col items-center gap-3 shadow-xl mx-6">
             <LoadingSpinner size="lg" />
-            <p className="text-gray-700 font-medium text-sm">{state.processingLabel}</p>
+            <p className="text-gray-700 font-medium text-sm">{pdfBusy ?? state.processingLabel}</p>
           </div>
         </div>
       )}
-      {state.error && (
+      {(state.error || localError) && (
         <div className="fixed top-4 left-4 right-4 z-[70] max-w-md mx-auto">
           <div className="bg-red-50 border border-red-200 rounded-xl p-3 shadow-lg flex items-start gap-2">
-            <p className="text-red-700 text-sm flex-1">{state.error}</p>
-            <button onClick={clearError} className="text-red-400 hover:text-red-600 mt-0.5 flex-shrink-0">
+            <p className="text-red-700 text-sm flex-1">{state.error ?? localError}</p>
+            <button onClick={() => { clearError(); setLocalError(null); }} className="text-red-400 hover:text-red-600 mt-0.5 flex-shrink-0">
               <X size={16} />
             </button>
           </div>
@@ -117,10 +156,13 @@ export default function ScannerApp() {
     </>
   );
 
+  // Langkah scan (kamera, crop, edit, halaman) tetap selebar ponsel, bukan layout dashboard.
+  const narrow = (node: React.ReactNode) => <div className="mx-auto max-w-md">{node}</div>;
+
   // ─── Step branches ────────────────────────────────────────────────────────
 
   if (state.step === 'camera') {
-    return (
+    return narrow(
       <>
         {fileInputEl}
         {globalOverlays}
@@ -137,7 +179,7 @@ export default function ScannerApp() {
   }
 
   if (state.step === 'scan-source') {
-    return (
+    return narrow(
       <>
         {fileInputEl}
         {globalOverlays}
@@ -174,7 +216,7 @@ export default function ScannerApp() {
   }
 
   if (state.step === 'crop' && state.currentImage) {
-    return (
+    return narrow(
       <>
         {fileInputEl}
         {globalOverlays}
@@ -190,7 +232,7 @@ export default function ScannerApp() {
 
   if (state.step === 'enhance' && state.pendingPage) {
     const isEditing = state.editingIndex !== null;
-    return (
+    return narrow(
       <>
         {fileInputEl}
         {globalOverlays}
@@ -206,7 +248,7 @@ export default function ScannerApp() {
   }
 
   if (state.step === 'pages') {
-    return (
+    return narrow(
       <>
         {fileInputEl}
         {globalOverlays}
@@ -263,115 +305,18 @@ export default function ScannerApp() {
 
   // ─── Dashboard ────────────────────────────────────────────────────────────
   return (
-    <AppShell>
+    <AppShell mobileHeader wide>
       {fileInputEl}
       {globalOverlays}
 
-      {/* Header */}
-      <header className="bg-white/80 backdrop-blur border-b border-gray-100 px-4 py-4 safe-area-pt sticky top-0 z-20 anim-in">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="hero-gradient p-2 rounded-xl shadow-md shadow-blue-200 pulse-ring">
-              <ScanLine size={20} className="text-white" />
-            </div>
-            <div>
-              <h1 className="font-bold text-gray-900 text-lg leading-none">ECamScanner</h1>
-              <p className="text-xs text-gray-500">Free · No Watermark · v2.0</p>
-            </div>
-          </div>
-          {state.pages.length > 0 && (
-            <button
-              onClick={() => setStep('pages')}
-              className="flex items-center gap-1 text-blue-600 text-sm font-medium bg-blue-50 px-3 py-1.5 rounded-full"
-            >
-              <FileText size={14} />
-              {state.pages.length} hal.
-              <ChevronRight size={14} />
-            </button>
-          )}
-        </div>
-      </header>
-
-      {/* Main scan button */}
-      <div className="px-4 pt-5 pb-4 anim-in" style={{ '--i': 1 } as React.CSSProperties}>
-        <button
-          onClick={handleScanButton}
-          className="sweep relative overflow-hidden w-full hero-gradient text-white rounded-2xl p-5 flex items-center justify-between shadow-lg shadow-blue-300/60 hover:shadow-xl hover:-translate-y-0.5 active:scale-[0.97] transition-all duration-200"
-        >
-          <div className="text-left">
-            <p className="font-bold text-lg">
-              {state.pages.length > 0 ? 'Lanjutkan Scan' : 'Mulai Scan'}
-            </p>
-            <p className="text-blue-200 text-sm mt-0.5">
-              {state.pages.length > 0
-                ? `${state.pages.length} halaman siap diekspor`
-                : 'Kamera atau upload gambar'}
-            </p>
-          </div>
-          <div className="bg-white/20 p-3 rounded-xl animate-float">
-            <Camera size={28} className="text-white" />
-          </div>
-        </button>
-      </div>
-
-      {/* Quick actions */}
-      <div className="px-4 pb-4 grid grid-cols-2 gap-3 anim-in" style={{ '--i': 2 } as React.CSSProperties}>
-        <button
-          onClick={() => setStep('camera')}
-          className="lift bg-white rounded-2xl p-4 border border-gray-100 shadow-sm flex items-center gap-3"
-        >
-          <div className="lift-icon bg-blue-50 p-2.5 rounded-xl">
-            <Camera size={20} className="text-blue-600" />
-          </div>
-          <div className="text-left">
-            <p className="font-semibold text-gray-900 text-sm">Kamera</p>
-            <p className="text-xs text-gray-500">Scan langsung</p>
-          </div>
-        </button>
-
-        <button
-          onClick={handleSelectGallery}
-          className="lift bg-white rounded-2xl p-4 border border-gray-100 shadow-sm flex items-center gap-3"
-        >
-          <div className="lift-icon bg-green-50 p-2.5 rounded-xl">
-            <Upload size={20} className="text-green-600" />
-          </div>
-          <div className="text-left">
-            <p className="font-semibold text-gray-900 text-sm">Upload</p>
-            <p className="text-xs text-gray-500">Multi-file JPG/PNG</p>
-          </div>
-        </button>
-      </div>
-
-      {/* Features banner */}
-      <div className="anim-in mx-4 mb-4 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-2xl p-4 border border-blue-100" style={{ '--i': 3 } as React.CSSProperties}>
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="flex flex-col items-center gap-1">
-            <div className="bg-white p-2 rounded-xl shadow-sm animate-float">
-              <Shield size={18} className="text-blue-600" />
-            </div>
-            <span className="text-xs text-gray-600 font-medium">No Watermark</span>
-          </div>
-          <div className="flex flex-col items-center gap-1">
-            <div className="bg-white p-2 rounded-xl shadow-sm animate-float">
-              <Zap size={18} className="text-yellow-500" />
-            </div>
-            <span className="text-xs text-gray-600 font-medium">Gratis</span>
-          </div>
-          <div className="flex flex-col items-center gap-1">
-            <div className="bg-white p-2 rounded-xl shadow-sm animate-float">
-              <FileText size={18} className="text-green-600" />
-            </div>
-            <span className="text-xs text-gray-600 font-medium">Export PDF</span>
-          </div>
-        </div>
-      </div>
-
-      {/* All PDF tools */}
-      <DashboardTools />
-      {/* Recent documents */}
-      <RecentDocuments onReopen={(doc) => setReopenDoc(doc)} />
-      <div className="h-6" />
+      <DashboardHome
+        pagesCount={state.pages.length}
+        onCamera={() => setStep('camera')}
+        onUpload={handleSelectGallery}
+        onFiles={(files) => void handleIncomingFiles(files)}
+        onResume={() => setStep('pages')}
+        onReopen={(doc) => setReopenDoc(doc)}
+      />
 
       {/* Reopen document modal */}
       <Modal open={!!reopenDoc} onClose={() => setReopenDoc(null)} title={reopenDoc?.name ?? ''}>
@@ -406,35 +351,6 @@ export default function ScannerApp() {
         )}
       </Modal>
 
-      {/* Source selection modal */}
-      <Modal open={sourceModal} onClose={() => setSourceModal(false)} title="Pilih Sumber">
-        <div className="space-y-3">
-          <button
-            onClick={handleSelectCamera}
-            className="w-full flex items-center gap-4 p-4 bg-blue-50 rounded-xl border border-blue-100 hover:border-blue-300 transition-colors"
-          >
-            <div className="bg-blue-600 p-3 rounded-xl">
-              <Camera size={22} className="text-white" />
-            </div>
-            <div className="text-left">
-              <p className="font-semibold text-gray-900">Kamera</p>
-              <p className="text-sm text-gray-500">Ambil foto langsung</p>
-            </div>
-          </button>
-          <button
-            onClick={handleSelectGallery}
-            className="w-full flex items-center gap-4 p-4 bg-green-50 rounded-xl border border-green-100 hover:border-green-300 transition-colors"
-          >
-            <div className="bg-green-600 p-3 rounded-xl">
-              <Upload size={22} className="text-white" />
-            </div>
-            <div className="text-left">
-              <p className="font-semibold text-gray-900">Galeri / Upload</p>
-              <p className="text-sm text-gray-500">Multi-file JPG, PNG, WEBP</p>
-            </div>
-          </button>
-        </div>
-      </Modal>
     </AppShell>
   );
 }

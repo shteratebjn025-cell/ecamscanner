@@ -1,10 +1,6 @@
 import { AuthProvider } from '@/components/auth/AuthProvider';
 
-// Tampilan aplikasi dirancang mobile-first: lebar dibatasi seperti ponsel.
+// Lebar dan navigasi diatur AppShell per halaman (bottom bar / icon rail / sidebar).
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <AuthProvider>
-      <div className="max-w-md mx-auto">{children}</div>
-    </AuthProvider>
-  );
+  return <AuthProvider>{children}</AuthProvider>;
 }
