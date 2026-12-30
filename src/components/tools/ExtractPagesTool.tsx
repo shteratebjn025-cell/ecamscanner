@@ -6,7 +6,7 @@ import ToolWorkspace from './ToolWorkspace';
 import { PDF_ACCEPT, baseName, usePdfThumbnails, useSinglePdfTool } from './hooks';
 import { PdfStatus, TextField } from './fields';
 import type { ToolProps } from './types';
-import { extractPages } from '@/lib/pdf/extract-pages';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
 import { PdfToolError, toFriendlyMessage } from '@/lib/pdf/errors';
 import { formatPageRanges, parsePageRanges } from '@/lib/pdf/page-ranges';
 import { cn } from '@/lib/utils/cn';
@@ -69,9 +69,9 @@ export default function ExtractPagesTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={canRun}
       runLabel={`Ekstrak ${indices.length} halaman`}
-      onRun={() => runner.run(async () => {
+      onRun={() => runner.run(async (report, signal) => {
         if (!src.bytes) throw new PdfToolError('PDF belum siap dibaca.');
-        const bytes = await extractPages(src.bytes, indices);
+        const bytes = await callPdfWorker('extract', { pdf: src.bytes, pageIndices: indices }, workerOptions(report, signal));
         return {
           kind: 'pdf',
           files: [{ name: `${baseName(file)}_ekstrak`, bytes }],

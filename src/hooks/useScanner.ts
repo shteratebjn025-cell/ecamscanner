@@ -3,7 +3,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import type { ScannedPage, CropRegion, FilterId, AppStep, EnhancementSettings, OcrLayer, OcrStatus } from '@/types';
 import { defaultEnhancementSettings, normalizeFilterId } from '@/types';
-import { detectEdges, detectEdgesFull, defaultCropRegion } from '@/lib/image-processing/edge-detection';
+import { detectEdgesFull } from '@/lib/image-processing/edge-detection';
+import { autoDetectCrop } from '@/lib/image-processing/auto-crop';
 import { detectDocumentOpenCV } from '@/lib/image-processing/opencv-full-detector';
 import { renderPageFromOriginal } from '@/lib/image-processing/page-renderer';
 import { saveDocumentEverywhere } from '@/lib/storage/documents';
@@ -147,17 +148,9 @@ export function useScanner() {
           finalCrop = detectedCrop;
         }
       } else {
-        // No realtime crop (e.g. gallery upload or manual snap) — try OpenCV first, then pure-JS fallback
-        const ocvRes = await detectDocumentOpenCV(dataUrl);
-        if (ocvRes && ocvRes.status !== 'not-found' && ocvRes.selected && ocvRes.selected.confidence >= 0.35) {
-          const [tl, tr, br, bl] = ocvRes.selected.corners;
-          finalCrop = { topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl };
-        } else {
-          const crop = await detectEdges(dataUrl, img.naturalWidth, img.naturalHeight);
-          finalCrop = crop ?? defaultCropRegion(img.naturalWidth, img.naturalHeight);
-        }
+        // Tanpa crop realtime (upload galeri / snap manual): ONNX -> OpenCV -> tepi JS -> area penuh
+        finalCrop = await autoDetectCrop(dataUrl);
       }
-
       setState((s) => ({
         ...s,
         currentImage: dataUrl,
@@ -484,22 +477,6 @@ async function processCrop(imageDataUrl: string, crop: CropRegion): Promise<Scan
 }
 /** Process multi-file upload images: auto-detect + auto-crop + default filter */
 async function processMultiFileImage(imageDataUrl: string): Promise<ScannedPage> {
-  const img = new Image();
-  await new Promise<void>((res, rej) => {
-    img.onload = () => res();
-    img.onerror = () => rej(new Error('Image load failed'));
-    img.src = imageDataUrl;
-  });
-
-  const { naturalWidth: w, naturalHeight: h } = img;
-  const ocvRes = await detectDocumentOpenCV(imageDataUrl);
-  let detected: CropRegion | null = null;
-  if (ocvRes && ocvRes.status !== 'not-found' && ocvRes.selected && ocvRes.selected.confidence >= 0.35) {
-    const [tl, tr, br, bl] = ocvRes.selected.corners;
-    detected = { topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl };
-  } else {
-    detected = await detectEdges(imageDataUrl, w, h);
-  }
-  const crop = detected ?? defaultCropRegion(w, h);
+  const crop = await autoDetectCrop(imageDataUrl);
   return processCrop(imageDataUrl, crop);
 }

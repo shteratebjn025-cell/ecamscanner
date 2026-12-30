@@ -12,6 +12,7 @@ import type { Orientation } from '@/types';
 import { PAGE_SIZES } from '@/constants';
 import { getExifOrientation } from '@/lib/image-processing/exif';
 import { PdfToolError } from './errors';
+import { canvasToBlob, createCanvas, releaseCanvas } from './pdfjs';
 
 export type ImagePageSize = 'a4' | 'letter' | 'fit';
 export type ImageMargin = 'none' | 'small' | 'large';
@@ -61,19 +62,20 @@ async function reencodeAsJpeg(file: File): Promise<PreparedImage> {
     throw new PdfToolError(`Gambar "${file.name}" tidak bisa dibaca. Berkas mungkin rusak.`);
   }
   try {
-    const canvas = document.createElement('canvas');
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const ctx = canvas.getContext('2d');
+    const canvas = createCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
     if (!ctx) throw new PdfToolError('Browser tidak mendukung canvas yang dibutuhkan untuk konversi gambar.');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(bitmap, 0, 0);
-    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
-    canvas.width = 0;
-    canvas.height = 0;
-    if (!blob) throw new PdfToolError(`Gambar "${file.name}" terlalu besar untuk dikonversi di perangkat ini.`);
-    return { kind: 'jpg', bytes: new Uint8Array(await blob.arrayBuffer()) };
+    try {
+      const blob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+      return { kind: 'jpg', bytes: new Uint8Array(await blob.arrayBuffer()) };
+    } catch {
+      throw new PdfToolError(`Gambar "${file.name}" terlalu besar untuk dikonversi di perangkat ini.`);
+    } finally {
+      releaseCanvas(canvas);
+    }
   } finally {
     bitmap.close();
   }

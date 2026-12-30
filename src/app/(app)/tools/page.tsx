@@ -1,11 +1,12 @@
 'use client';
 
-import { Suspense, useState } from 'react';
+import { Suspense, useCallback, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ChevronLeft, ShieldCheck } from 'lucide-react';
 import AppShell from '@/components/layout/AppShell';
-import { CATEGORY_TABS, TOOLS, type CategoryFilter } from '@/components/tools/registry';
+import { CATEGORY_TABS, MODE_BADGE, TOOLS, type CategoryFilter } from '@/lib/pdf/registry';
+import LazyTool from '@/components/tools/LazyTool';
 import { cn } from '@/lib/utils/cn';
 
 export default function ToolsPage() {
@@ -21,6 +22,7 @@ function ToolsContent() {
   const [activeToolId, setActiveToolId] = useState<string | null>(initialTool);
   const [category, setCategory] = useState<CategoryFilter>('all');
 
+  const openTool = useCallback((id: string) => setActiveToolId(id), []);
   const activeTool = TOOLS.find((t) => t.id === activeToolId) ?? null;
   const visible = category === 'all' ? TOOLS : TOOLS.filter((t) => t.categories.includes(category));
 
@@ -38,7 +40,7 @@ function ToolsContent() {
       <div className="p-4 space-y-4">
         {activeTool ? (
           // key resets all tool state when switching tools
-          <activeTool.Component key={activeTool.id} onBack={() => setActiveToolId(null)} />
+          <LazyTool key={activeTool.id} id={activeTool.id} onBack={() => setActiveToolId(null)} onOpenTool={openTool} />
         ) : (
           <>
             <p className="text-xs text-gray-500 px-1 flex items-center gap-1.5">
@@ -98,6 +100,11 @@ function ToolsContent() {
                       <div className="flex-1 min-w-0">
                         <p className="font-semibold text-gray-900 text-sm flex items-center gap-2">
                           {tool.label}
+                          {tool.mode !== 'local' && (
+                            <span className={`text-[10px] font-semibold border rounded px-1.5 py-0.5 ${MODE_BADGE[tool.mode].className}`}>
+                              {MODE_BADGE[tool.mode].label}
+                            </span>
+                          )}
                           {tool.isNew && (
                             <span className="text-[10px] font-semibold bg-blue-100 text-blue-700 rounded px-1.5 py-0.5">
                               BARU

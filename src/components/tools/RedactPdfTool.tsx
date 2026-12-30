@@ -10,7 +10,8 @@ import Button from '@/components/ui/Button';
 import { cn } from '@/lib/utils/cn';
 import type { ToolProps } from './types';
 import { PdfToolError } from '@/lib/pdf/errors';
-import { redactPdf, type RedactBox } from '@/lib/pdf/redact';
+import type { RedactBox } from '@/lib/pdf/redact';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
 
 interface Box extends RedactBox {
   id: string;
@@ -120,14 +121,13 @@ export default function RedactPdfTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={src.bytes !== null && boxes.length > 0}
       runLabel={`Sensor ${boxes.length} Kotak di ${pagesWithBoxes} Halaman`}
-      onRun={() => runner.run(async (report) => {
+      onRun={() => runner.run(async (report, signal) => {
         if (!src.bytes) throw new PdfToolError('PDF belum siap dibaca.');
-        const { bytes, redactedPages } = await redactPdf(
-          src.bytes,
-          boxes.map(({ pageIndex: p, x, y, width, height }) => ({ pageIndex: p, x, y, width, height })),
-          { colorHex: color, scale: 2 },
-          (done, total) => report(done / total, `Meratakan halaman ${done} dari ${total}…`),
-        );
+        const { bytes, redactedPages } = await callPdfWorker('redact', {
+          pdf: src.bytes,
+          boxes: boxes.map(({ pageIndex: p, x, y, width, height }) => ({ pageIndex: p, x, y, width, height })),
+          options: { colorHex: color, scale: 2 },
+        }, workerOptions(report, signal));
         return {
           kind: 'pdf',
           files: [{ name: `${baseName(file)}_sensor`, bytes }],

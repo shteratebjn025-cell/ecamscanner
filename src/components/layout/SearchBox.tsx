@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { FileText, Search } from 'lucide-react';
-import { TOOL_META } from '@/components/tools/meta';
+import { TOOL_META } from '@/lib/pdf/registry';
 import { cn } from '@/lib/utils/cn';
 
 /** Pencarian global: saran tool PDF + pencarian dokumen. Fokus dengan ⌘K / Ctrl+K. */

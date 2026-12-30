@@ -9,7 +9,8 @@ import {
 } from './fields';
 import Button from '@/components/ui/Button';
 import type { ToolProps } from './types';
-import { addWatermark, type WatermarkLayout, type WatermarkPosition } from '@/lib/pdf/watermark';
+import type { WatermarkLayout, WatermarkPosition } from '@/lib/pdf/watermark';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
 import { PdfToolError } from '@/lib/pdf/errors';
 
 type Mode = 'text' | 'image';
@@ -75,27 +76,30 @@ export default function WatermarkTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={canRun}
       runLabel="Tambahkan Watermark"
-      onRun={() => runner.run(async (report) => {
+      onRun={() => runner.run(async (report, signal) => {
         if (!src.bytes) throw new PdfToolError('PDF belum siap dibaca.');
         const pageIndices = resolvePageScope(scope, src.pageCount);
-        const onProgress = (done: number, total: number) =>
-          report(done / total, `Memberi watermark halaman ${done} dari ${total}…`);
+        const opts = workerOptions(report, signal);
 
         let bytes: Uint8Array;
         if (mode === 'text') {
-          bytes = await addWatermark(src.bytes, {
-            mode: 'text', text, colorHex: color, fontSize, opacity: opacity / 100, rotation, layout, pageIndices,
-          }, onProgress);
+          bytes = await callPdfWorker('watermark', {
+            pdf: src.bytes,
+            options: { mode: 'text', text, colorHex: color, fontSize, opacity: opacity / 100, rotation, layout, pageIndices },
+          }, opts);
         } else {
           if (!imageFile) throw new PdfToolError('Pilih gambar watermark terlebih dahulu.');
-          bytes = await addWatermark(src.bytes, {
-            mode: 'image',
-            image: { bytes: await readBytes(imageFile), type: imageFile.type === 'image/png' || /\.png$/i.test(imageFile.name) ? 'png' : 'jpg' },
-            scale: scale / 100,
-            opacity: opacity / 100,
-            position,
-            pageIndices,
-          }, onProgress);
+          bytes = await callPdfWorker('watermark', {
+            pdf: src.bytes,
+            options: {
+              mode: 'image',
+              image: { bytes: await readBytes(imageFile), type: imageFile.type === 'image/png' || /\.png$/i.test(imageFile.name) ? 'png' : 'jpg' },
+              scale: scale / 100,
+              opacity: opacity / 100,
+              position,
+              pageIndices,
+            },
+          }, opts);
         }
         const count = pageIndices ? pageIndices.length : src.pageCount;
         return {

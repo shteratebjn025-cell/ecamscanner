@@ -2,7 +2,7 @@
 import { useState, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
-import { TOOL_META, type ToolCategory, type ToolMeta } from '@/components/tools/meta';
+import { TOOL_META, type ToolCategory, type ToolMeta } from '@/lib/pdf/registry';
 import { cn } from '@/lib/utils/cn';
 
 type Tab = 'all' | 'organisasi' | 'konversi' | 'keamanan';

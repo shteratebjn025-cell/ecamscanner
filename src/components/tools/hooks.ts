@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PDFDocument } from 'pdf-lib';
 import { toFriendlyMessage } from '@/lib/pdf/errors';
+import { clearHandoff, peekHandoff } from '@/lib/pdf/handoff';
 import {
   closePdfDocument,
   openPdfDocument,
@@ -22,8 +23,17 @@ export interface ImageOutputFile {
   dataUrl: string;
 }
 
+/** Non-PDF result (e.g. .docx / .xlsx); `name` includes the extension. */
+export interface DownloadFile {
+  name: string;
+  bytes: Uint8Array;
+  mime: string;
+  /** Small data-URL thumbnail shown next to the file (optional). */
+  previewUrl?: string;
+}
 export type ToolOutput =
-  | { kind: 'pdf'; files: PdfOutputFile[]; message?: string }
+  | { kind: 'pdf'; files: PdfOutputFile[]; message?: string; /** Sembunyikan "Sebelum → Sesudah" (mis. laporan perbandingan). */ noSizeComparison?: boolean }
+  | { kind: 'files'; files: DownloadFile[]; message?: string }
   | { kind: 'images'; images: ImageOutputFile[]; message?: string };
 
 export type RunnerStatus = 'idle' | 'running' | 'done' | 'error';
@@ -38,7 +48,11 @@ export interface ToolRunner {
   progressLabel: string;
   error: string | null;
   output: ToolOutput | null;
-  run: (task: (report: ProgressReporter) => Promise<ToolOutput>) => Promise<void>;
+  /** True after the user pressed "Batal" (until the next run or reset). */
+  cancelled: boolean;
+  /** `signal` aborts when the user presses "Batal"; long loops should call `signal.throwIfAborted()`. */
+  run: (task: (report: ProgressReporter, signal: AbortSignal) => Promise<ToolOutput>) => Promise<void>;
+  cancel: () => void;
   reset: () => void;
 }
 
@@ -48,7 +62,9 @@ export function useToolRunner(): ToolRunner {
   const [progressLabel, setProgressLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [output, setOutput] = useState<ToolOutput | null>(null);
+  const [cancelled, setCancelled] = useState(false);
   const runningRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const reset = useCallback(() => {
     if (runningRef.current) return;
@@ -57,34 +73,46 @@ export function useToolRunner(): ToolRunner {
     setProgressLabel('');
     setError(null);
     setOutput(null);
+    setCancelled(false);
   }, []);
-
-  const run = useCallback(async (task: (report: ProgressReporter) => Promise<ToolOutput>) => {
+  const cancel = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
+  const run = useCallback(async (task: (report: ProgressReporter, signal: AbortSignal) => Promise<ToolOutput>) => {
     if (runningRef.current) return;
     runningRef.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setStatus('running');
     setError(null);
     setOutput(null);
+    setCancelled(false);
     setProgress(null);
     setProgressLabel('Memproses…');
     try {
       const result = await task((fraction, label) => {
         setProgress(fraction === undefined ? null : Math.min(1, Math.max(0, fraction)));
         if (label) setProgressLabel(label);
-      });
+      }, controller.signal);
+      // A task that ignored the signal still must not publish a result after "Batal".
+      if (controller.signal.aborted) throw new DOMException('Dibatalkan', 'AbortError');
       setOutput(result);
       setStatus('done');
     } catch (err) {
-      setError(toFriendlyMessage(err));
-      setStatus('error');
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        setCancelled(true);
+        setStatus('idle');
+      } else {
+        setError(toFriendlyMessage(err));
+        setStatus('error');
+      }
     } finally {
+      abortRef.current = null;
       runningRef.current = false;
     }
   }, []);
-
-  return { status, progress, progressLabel, error, output, run, reset };
+  return { status, progress, progressLabel, error, output, cancelled, run, cancel, reset };
 }
-
 // ─── File list ───────────────────────────────────────────────────────────────
 
 export interface FileListApi {
@@ -96,7 +124,13 @@ export interface FileListApi {
 }
 
 export function useFileList(multiple: boolean, onChange?: () => void): FileListApi {
-  const [files, setFiles] = useState<File[]>([]);
+  // Berkas yang dilanjutkan dari tool sebelumnya (chaining) langsung terisi. `peek` aman untuk
+  // StrictMode yang memanggil initializer dua kali; handoff dihapus setelah terpasang.
+  const [files, setFiles] = useState<File[]>(() => {
+    const handed = peekHandoff();
+    return handed ? [handed] : [];
+  });
+  useEffect(() => { clearHandoff(); }, []);
   // Keep the latest callback without re-creating the handlers below.
   const onChangeRef = useRef(onChange);
   useEffect(() => { onChangeRef.current = onChange; });

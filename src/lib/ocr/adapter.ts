@@ -93,11 +93,20 @@ export async function createOcrEngine(
 
   let worker: Awaited<ReturnType<typeof Tesseract.createWorker>>;
   try {
-    worker = await Tesseract.createWorker(lang, 1, { logger });
+    // Semua aset dilayani dari origin sendiri (lihat `npm run sync:tesseract` dan public/tesseract/lang),
+    // sehingga OCR tidak bergantung pada CDN. Data bahasa disimpan Tesseract di IndexedDB setelah
+    // dimuat pertama kali, dan service worker men-cache /tesseract/*.
+    const base = `${location.origin}/tesseract`;
+    worker = await Tesseract.createWorker(lang, 1, {
+      logger,
+      workerPath: `${base}/worker.min.js`,
+      corePath: `${base}/core`,
+      langPath: `${base}/lang`,
+    });
   } catch (err) {
     console.error('[ocr] createWorker failed', err);
     throw new OcrError(
-      'Mesin OCR atau data bahasa gagal dimuat. Pastikan perangkat terhubung ke internet (hanya diperlukan saat pertama kali), lalu coba lagi.',
+      'Mesin OCR atau data bahasa gagal dimuat. Muat ulang halaman lalu coba lagi. Jika masalah berlanjut, hapus data situs (cache) aplikasi.',
     );
   }
 

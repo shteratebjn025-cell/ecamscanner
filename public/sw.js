@@ -16,7 +16,7 @@
  *    Auth endpoints) or non-GET requests.
  */
 
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL_CACHE  = `ecamscanner-shell-${VERSION}`;
 const ASSET_CACHE  = `ecamscanner-assets-${VERSION}`;
 const PAGE_CACHE   = `ecamscanner-pages-${VERSION}`;
@@ -105,6 +105,7 @@ function isCacheFirstAsset(pathname) {
     pathname === '/opencv.js' ||
     pathname.startsWith('/_next/static/') ||
     pathname.startsWith('/workers/') ||
+    pathname.startsWith('/tesseract/') ||
     pathname.startsWith('/models/') ||
     pathname.endsWith('.wasm') ||
     pathname.endsWith('.onnx') ||

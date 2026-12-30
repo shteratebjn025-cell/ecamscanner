@@ -7,9 +7,10 @@ import { baseName, formatBytes, useFileList, useToolRunner } from './hooks';
 import { Segmented } from './fields';
 import type { ToolProps } from './types';
 import {
-  IMAGE_ACCEPT, imagesToPdf,
+  IMAGE_ACCEPT,
   type ImageMargin, type ImagePageSize,
 } from '@/lib/pdf/image-to-pdf';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
 import type { Orientation } from '@/types';
 
 const MAX_IMAGES = 100;
@@ -54,11 +55,11 @@ export default function ImageToPdfTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={files.length > 0 && !tooMany}
       runLabel={`Buat PDF (${files.length} gambar)`}
-      onRun={() => runner.run(async (report) => {
-        const bytes = await imagesToPdf(
-          files,
-          { pageSize, orientation, margin },
-          (done, total) => report(done / total, `Memproses gambar ${done} dari ${total}…`),
+      onRun={() => runner.run(async (report, signal) => {
+        const bytes = await callPdfWorker(
+          'imageToPdf',
+          { files, options: { pageSize, orientation, margin } },
+          workerOptions(report, signal),
         );
         return {
           kind: 'pdf',

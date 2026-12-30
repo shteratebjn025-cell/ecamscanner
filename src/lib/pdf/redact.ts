@@ -10,7 +10,10 @@
 import { PDFDocument } from 'pdf-lib';
 import { MAX_OUTPUT_PIXELS } from '@/constants';
 import { PdfToolError } from './errors';
-import { closePdfDocument, openPdfDocument } from './pdfjs';
+import {
+  canvasToBlob, closePdfDocument, createCanvas, openPdfDocument, releaseCanvas,
+  type AnyCanvas,
+} from './pdfjs';
 
 /** A box in page-relative coordinates (0..1), origin at the TOP-LEFT of the displayed page. */
 export interface RedactBox {
@@ -92,22 +95,10 @@ export async function buildRedactedPdf(
   return out.save();
 }
 
-function canvasToJpeg(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      async (blob) => {
-        if (!blob) {
-          reject(new PdfToolError('Halaman terlalu besar untuk diproses di perangkat ini. Coba berkas dengan halaman lebih kecil.'));
-          return;
-        }
-        resolve(new Uint8Array(await blob.arrayBuffer()));
-      },
-      'image/jpeg',
-      JPEG_QUALITY,
-    );
-  });
+async function canvasToJpeg(canvas: AnyCanvas): Promise<Uint8Array> {
+  const blob = await canvasToBlob(canvas, 'image/jpeg', JPEG_QUALITY);
+  return new Uint8Array(await blob.arrayBuffer());
 }
-
 /**
  * Confirm that the flattened pages carry no selectable text any more.
  * (A page that is just a picture has an empty text layer.)
@@ -132,6 +123,7 @@ export async function redactPdf(
   boxes: RedactBox[],
   options: RedactOptions,
   onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal,
 ): Promise<RedactResult> {
   if (!HEX.test(options.colorHex)) throw new PdfToolError('Warna kotak sensor tidak valid.');
   const requestedScale = options.scale ?? DEFAULT_SCALE;
@@ -151,6 +143,7 @@ export async function redactPdf(
     const pageIndices = [...byPage.keys()].sort((a, b) => a - b);
 
     for (let n = 0; n < pageIndices.length; n++) {
+      signal?.throwIfAborted();
       const pageIndex = pageIndices[n];
       const page = await pdf.getPage(pageIndex + 1);
       try {
@@ -159,15 +152,13 @@ export async function redactPdf(
         const scale = Math.min(requestedScale, Math.sqrt(MAX_OUTPUT_PIXELS / (base.width * base.height)));
         const viewport = page.getViewport({ scale });
 
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        const ctx = canvas.getContext('2d');
+        const canvas = createCanvas(viewport.width, viewport.height);
+        const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
         if (!ctx) throw new PdfToolError('Browser tidak mendukung canvas yang dibutuhkan untuk menyensor.');
 
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+        await page.render({ canvas: canvas as HTMLCanvasElement, canvasContext: ctx, viewport }).promise;
 
         // Paint the boxes into the pixels. Snap outward so no partial edge pixel of the text survives.
         ctx.fillStyle = options.colorHex;
@@ -180,8 +171,7 @@ export async function redactPdf(
         }
 
         const jpeg = await canvasToJpeg(canvas);
-        canvas.width = 0; // free the backing store promptly (iOS Safari)
-        canvas.height = 0;
+        releaseCanvas(canvas);
         flattened.set(pageIndex, { jpeg, widthPt: base.width, heightPt: base.height });
       } finally {
         page.cleanup();

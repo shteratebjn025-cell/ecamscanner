@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import ToolWorkspace from './ToolWorkspace';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
 import { PDF_ACCEPT, baseName, useSinglePdfTool } from './hooks';
 import {
   DEFAULT_PAGE_SCOPE, NumberField, PageScopeField, PdfStatus, PositionPicker, Segmented, SliderField,
@@ -9,7 +10,7 @@ import {
 } from './fields';
 import type { ToolProps } from './types';
 import {
-  PAGE_NUMBER_FORMAT_LABELS, addPageNumbers, formatPageLabel,
+  PAGE_NUMBER_FORMAT_LABELS, formatPageLabel,
   type PageNumberFormat, type PageNumberHorizontal, type PageNumberVertical,
 } from '@/lib/pdf/page-numbers';
 import { PdfToolError } from '@/lib/pdf/errors';
@@ -43,13 +44,13 @@ export default function PageNumbersTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={canRun}
       runLabel="Tambahkan Nomor Halaman"
-      onRun={() => runner.run(async (report) => {
+      onRun={() => runner.run(async (report, signal) => {
         if (!src.bytes) throw new PdfToolError('PDF belum siap dibaca.');
         const pageIndices = resolvePageScope(scope, src.pageCount);
-        const bytes = await addPageNumbers(
-          src.bytes,
-          { ...position, format, fontSize, margin, startNumber, pageIndices },
-          (done, total) => report(done / total, `Menomori halaman ${done} dari ${total}…`),
+        const bytes = await callPdfWorker(
+          'pageNumbers',
+          { pdf: src.bytes, options: { ...position, format, fontSize, margin, startNumber, pageIndices } },
+          workerOptions(report, signal),
         );
         const count = pageIndices ? pageIndices.length : src.pageCount;
         return {

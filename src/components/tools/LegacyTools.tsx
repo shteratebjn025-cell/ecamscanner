@@ -3,13 +3,13 @@
 import { useMemo, useState } from 'react';
 import ToolWorkspace from './ToolWorkspace';
 import {
-  PDF_ACCEPT, baseName, readBytes, useFileList, useSinglePdfTool, useToolRunner,
+  PDF_ACCEPT, baseName, useFileList, useSinglePdfTool, useToolRunner,
 } from './hooks';
-import { PdfStatus, Segmented, SliderField, TextField } from './fields';
+import { PdfStatus, Segmented, TextField } from './fields';
 import type { ToolProps } from './types';
-import {
-  compressPdf, deletePdfPages, mergePdfs, pdfToImages, reorderPdfPages, rotatePdfPages, splitPdf,
-} from '@/lib/pdf/generator';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
+import { COMPRESS_PRESETS, type CompressLevel } from '@/lib/pdf/compress';
+import type { ImageFormat } from '@/lib/pdf/pdf-to-images';
 import { PdfToolError, toFriendlyMessage } from '@/lib/pdf/errors';
 import { parsePageRangeGroups, parsePageRanges } from '@/lib/pdf/page-ranges';
 
@@ -50,13 +50,13 @@ export function MergeTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={list.files.length >= 2}
       runLabel={list.files.length < 2 ? 'Tambahkan minimal 2 PDF' : 'Gabungkan PDF'}
-      onRun={() => runner.run(async () => {
-        const all = await Promise.all(list.files.map(readBytes));
-        const merged = await mergePdfs(all);
+      onRun={() => runner.run(async (report, signal) => {
+        // File dikirim apa adanya; isinya dibaca di worker, bukan di main thread.
+        const merged = await callPdfWorker('merge', { pdfs: list.files }, workerOptions(report, signal));
         return {
           kind: 'pdf',
           files: [{ name: 'dokumen_gabungan', bytes: merged }],
-          message: `Berhasil menggabungkan ${all.length} file PDF.`,
+          message: `Berhasil menggabungkan ${list.files.length} file PDF.`,
         };
       })}
     />
@@ -82,9 +82,9 @@ export function SplitTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={valid}
       runLabel="Pisahkan PDF"
-      onRun={() => runner.run(async () => {
+      onRun={() => runner.run(async (report, signal) => {
         const groups = parsePageRangeGroups(ranges, src.pageCount);
-        const parts = await splitPdf(requireBytes(src.bytes), groups);
+        const parts = await callPdfWorker('split', { pdf: requireBytes(src.bytes), ranges: groups }, workerOptions(report, signal));
         const base = baseName(file);
         return {
           kind: 'pdf',
@@ -110,46 +110,46 @@ export function SplitTool({ onBack }: ToolProps) {
 
 export function CompressTool({ onBack }: ToolProps) {
   const { runner, list, src, file } = useSinglePdfTool();
-  const [quality, setQuality] = useState(70);
+  const [level, setLevel] = useState<CompressLevel>('medium');
 
   return (
     <ToolWorkspace
       title="Kompres PDF"
-      description="Kurangi ukuran file PDF"
+      description="Kecilkan ukuran file, teks tetap bisa dicari"
       onBack={onBack}
       accept={PDF_ACCEPT}
       fileList={list}
       runner={runner}
       canRun={src.bytes !== null}
       runLabel="Kompres PDF"
-      onRun={() => runner.run(async (report) => {
-        report(undefined, 'Merender ulang halaman…');
+      onRun={() => runner.run(async (report, signal) => {
         const original = requireBytes(src.bytes);
-        const compressed = await compressPdf(original, quality / 100);
-        const saved = (1 - compressed.length / original.length) * 100;
+        const r = await callPdfWorker('compress', { pdf: original, level }, workerOptions(report, signal));
+        let message: string;
+        if (!r.improved) {
+          message = r.imagesTotal === 0
+            ? 'Tidak ada gambar besar untuk dikompres di PDF ini. Berkas asli dikembalikan tanpa perubahan.'
+            : 'Hasil kompres tidak lebih kecil dari aslinya, jadi berkas asli dikembalikan tanpa perubahan. Coba tingkat "Kuat".';
+        } else {
+          message = `${r.imagesRecompressed} dari ${r.imagesTotal} gambar dikompres ulang. Teks tetap bisa dicari.`;
+        }
         return {
           kind: 'pdf',
-          files: [{ name: `${baseName(file)}_kompres`, bytes: compressed }],
-          message: saved > 0
-            ? `Kompres selesai. Ukuran berkurang ${saved.toFixed(1)}%.`
-            : 'Kompres selesai, tetapi ukuran tidak berkurang. PDF ini mungkin sudah kecil atau berisi teks. Pakai berkas asli.',
+          files: [{ name: `${baseName(file)}_kompres`, bytes: r.bytes }],
+          message,
         };
       })}
     >
       <PdfStatus loading={src.loading} error={src.error} pageCount={src.pageCount} />
-      <SliderField
-        label="Kualitas gambar"
-        value={quality}
-        onChange={setQuality}
-        min={30}
-        max={90}
-        step={5}
-        unit="%"
-        minLabel="File lebih kecil"
-        maxLabel="Kualitas lebih baik"
+      <Segmented
+        label="Tingkat kompresi"
+        value={level}
+        onChange={setLevel}
+        options={(Object.keys(COMPRESS_PRESETS) as CompressLevel[]).map((k) => ({ value: k, label: COMPRESS_PRESETS[k].label }))}
       />
+      <p className="text-xs text-gray-400 -mt-2">{COMPRESS_PRESETS[level].hint}.</p>
       <p className="text-xs text-gray-400">
-        Setiap halaman dirender ulang sebagai gambar (lossy), sehingga teks tidak lagi bisa diseleksi.
+        Hanya gambar di dalam PDF yang dikompres ulang. Teks dan font tidak diubah, jadi teks tetap bisa dicari dan dipilih.
       </p>
     </ToolWorkspace>
   );
@@ -175,9 +175,9 @@ export function RotateTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={valid}
       runLabel="Putar Halaman"
-      onRun={() => runner.run(async () => {
+      onRun={() => runner.run(async (report, signal) => {
         const indices = parsePageRanges(pages, src.pageCount);
-        const rotated = await rotatePdfPages(requireBytes(src.bytes), indices, degrees);
+        const rotated = await callPdfWorker('rotate', { pdf: requireBytes(src.bytes), pageIndices: indices, degrees }, workerOptions(report, signal));
         return {
           kind: 'pdf',
           files: [{ name: `${baseName(file)}_putar`, bytes: rotated }],
@@ -232,10 +232,10 @@ export function DeletePagesTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={valid}
       runLabel="Hapus Halaman"
-      onRun={() => runner.run(async () => {
+      onRun={() => runner.run(async (report, signal) => {
         const indices = parsePageRanges(pages, src.pageCount);
         validate(pages);
-        const result = await deletePdfPages(requireBytes(src.bytes), indices);
+        const result = await callPdfWorker('delete', { pdf: requireBytes(src.bytes), pageIndices: indices }, workerOptions(report, signal));
         return {
           kind: 'pdf',
           files: [{ name: `${baseName(file)}_edit`, bytes: result }],
@@ -282,10 +282,10 @@ export function ReorderTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={valid}
       runLabel="Susun Ulang"
-      onRun={() => runner.run(async () => {
+      onRun={() => runner.run(async (report, signal) => {
         validate(order);
         const indices = parsePageRanges(order, src.pageCount);
-        const result = await reorderPdfPages(requireBytes(src.bytes), indices);
+        const result = await callPdfWorker('reorder', { pdf: requireBytes(src.bytes), order: indices }, workerOptions(report, signal));
         return {
           kind: 'pdf',
           files: [{ name: `${baseName(file)}_urut`, bytes: result }],
@@ -308,31 +308,63 @@ export function ReorderTool({ onBack }: ToolProps) {
 
 // ─── PDF ke Gambar ───────────────────────────────────────────────────────────
 
+const DPI_OPTIONS = [72, 150, 200, 300] as const;
+
 export function PdfToImagesTool({ onBack }: ToolProps) {
   const { runner, list, src, file } = useSinglePdfTool();
+  const [dpi, setDpi] = useState<number>(150);
+  const [format, setFormat] = useState<ImageFormat>('jpg');
 
   return (
     <ToolWorkspace
       title="PDF ke Gambar"
-      description="Konversi halaman PDF ke JPG"
+      description="Konversi halaman PDF ke JPG atau PNG"
       onBack={onBack}
       accept={PDF_ACCEPT}
       fileList={list}
       runner={runner}
       canRun={src.bytes !== null}
       runLabel="Konversi ke Gambar"
-      onRun={() => runner.run(async (report) => {
-        report(undefined, 'Merender halaman…');
-        const images = await pdfToImages(requireBytes(src.bytes), 2.0);
+      onRun={() => runner.run(async (report, signal) => {
         const base = baseName(file);
+        const { images, downscaledPages, zip } = await callPdfWorker(
+          'pdfToImages',
+          { pdf: requireBytes(src.bytes), dpi, format, baseName: base },
+          workerOptions(report, signal),
+        );
+        const note = downscaledPages.length
+          ? ` Halaman ${downscaledPages.join(', ')} diturunkan resolusinya agar tidak melebihi batas memori.`
+          : '';
         return {
-          kind: 'images',
-          images: images.map((dataUrl, i) => ({ name: `${base}_hal${i + 1}`, dataUrl })),
-          message: `${images.length} halaman berhasil dikonversi.`,
+          kind: 'files',
+          files: [
+            { name: `${base}_gambar.zip`, bytes: zip, mime: 'application/zip' },
+            ...images.map((img) => ({ name: img.name, bytes: img.bytes, mime: img.mime, previewUrl: img.previewUrl })),
+          ],
+          message: `${images.length} halaman dikonversi pada ${dpi} DPI.${note}`,
         };
       })}
     >
       <PdfStatus loading={src.loading} error={src.error} pageCount={src.pageCount} />
+      <Segmented
+        label="Format"
+        value={format}
+        onChange={setFormat}
+        options={[
+          { value: 'jpg', label: 'JPG' },
+          { value: 'png', label: 'PNG' },
+        ]}
+      />
+      <Segmented
+        label="Resolusi"
+        value={String(dpi)}
+        onChange={(v) => setDpi(Number(v))}
+        options={DPI_OPTIONS.map((d) => ({ value: String(d), label: `${d} DPI` }))}
+      />
+      <p className="text-xs text-gray-400 -mt-2">
+        150 DPI cukup untuk layar dan dokumen biasa. 300 DPI untuk cetak, tetapi file lebih besar dan lebih lama.
+        PNG tanpa kehilangan kualitas, JPG lebih kecil.
+      </p>
     </ToolWorkspace>
   );
 }

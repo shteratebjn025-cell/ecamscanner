@@ -3,29 +3,35 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "postinstall": "npm run sync:ort",
+    "postinstall": "npm run sync:ort && npm run sync:tesseract",
     "dev": "next dev",
     "dev:https": "next dev --experimental-https --experimental-https-key ./certificates/localhost+2-key.pem --experimental-https-cert ./certificates/localhost+2.pem",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
     "sync:ort": "mkdir -p public/workers/ort && cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm public/workers/ort/",
-    "sync:workers": "mkdir -p public/workers && cp node_modules/pdfjs-dist/build/pdf.worker.min.mjs public/workers/pdf.worker.min.mjs"
+    "sync:workers": "mkdir -p public/workers && cp node_modules/pdfjs-dist/build/pdf.worker.min.mjs public/workers/pdf.worker.min.mjs",
+    "sync:tesseract": "mkdir -p public/tesseract/core && cp node_modules/tesseract.js/dist/worker.min.js public/tesseract/ && cp node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js node_modules/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js public/tesseract/core/"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
     "clsx": "^2.1.1",
+    "docx": "^9.22.0",
+    "fflate": "^0.8.4",
     "idb": "^8.0.4",
     "lucide-react": "^1.78.0",
+    "mammoth": "^1.13.1",
     "next": "16.4.6",
     "onnxruntime-web": "^1.31.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "19.3.0",
     "react-dom": "19.3.0",
+    "read-excel-file": "^9.3.34",
     "tailwind-merge": "^3.7.1",
     "tesseract.js": "^7.0.0",
-    "uuid": "^14.0.3"
+    "uuid": "^14.0.3",
+    "write-excel-file": "^4.1.24"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",

@@ -2,7 +2,7 @@
 
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
-  AlertCircle, CheckCircle2, ChevronLeft, Download, FileText, Image as ImageIcon,
+  AlertCircle, ArrowRight, CheckCircle2, ChevronLeft, Download, FileText, Image as ImageIcon,
   Loader2, Save, Upload, X,
 } from 'lucide-react';
 import Button from '@/components/ui/Button';
@@ -10,7 +10,10 @@ import { cn } from '@/lib/utils/cn';
 import { downloadJpg, downloadPdf } from '@/lib/pdf/generator';
 import { savePdfToHistory } from '@/lib/pdf/history';
 import { toFriendlyMessage } from '@/lib/pdf/errors';
-import { formatBytes, type FileListApi, type PdfOutputFile, type ToolRunner } from './hooks';
+import { chainTargets, MODE_BADGE } from '@/lib/pdf/registry';
+import { setHandoff } from '@/lib/pdf/handoff';
+import { useToolContext } from './ToolContext';
+import { formatBytes, type DownloadFile, type FileListApi, type PdfOutputFile, type ToolRunner } from './hooks';
 
 export interface ToolWorkspaceProps {
   title: string;
@@ -104,6 +107,7 @@ export default function ToolWorkspace({
           <h2 className="font-bold text-gray-900 leading-tight">{title}</h2>
           {description && <p className="text-xs text-gray-500">{description}</p>}
         </div>
+        <ModeBadge />
       </div>
 
       {/* Dropzone */}
@@ -216,8 +220,22 @@ export default function ToolWorkspace({
               style={runner.progress === null ? undefined : { width: `${Math.round(runner.progress * 100)}%` }}
             />
           </div>
-          <p className="text-xs text-gray-500">{runner.progressLabel}</p>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-gray-500">{runner.progressLabel}</p>
+            <button
+              type="button"
+              onClick={runner.cancel}
+              className="text-xs font-medium text-red-600 hover:text-red-700"
+            >
+              Batal
+            </button>
+          </div>
         </div>
+      )}
+      {runner.cancelled && runner.status === 'idle' && (
+        <p role="status" className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2">
+          Proses dibatalkan. Tidak ada berkas yang dibuat.
+        </p>
       )}
 
       {/* Error */}
@@ -229,7 +247,9 @@ export default function ToolWorkspace({
       )}
 
       {/* Result */}
-      {runner.status === 'done' && runner.output && <ResultPanel runner={runner} />}
+      {runner.status === 'done' && runner.output && (
+        <ResultPanel runner={runner} inputSize={files.reduce((n, f) => n + f.size, 0)} />
+      )}
     </div>
   );
 }
@@ -238,7 +258,7 @@ export default function ToolWorkspace({
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
-function ResultPanel({ runner }: { runner: ToolRunner }) {
+function ResultPanel({ runner, inputSize }: { runner: ToolRunner; inputSize: number }) {
   const output = runner.output;
   if (!output) return null;
 
@@ -249,12 +269,20 @@ function ResultPanel({ runner }: { runner: ToolRunner }) {
         <span>{output.message ?? 'Selesai.'}</span>
       </div>
 
+      {output.kind === 'pdf' && !output.noSizeComparison && output.files.length === 1 && inputSize > 0 && (
+        <SizeComparison before={inputSize} after={output.files[0].bytes.length} />
+      )}
       {output.kind === 'pdf' && (
         <ul className="space-y-2">
           {output.files.map((f, i) => <PdfResultRow key={`${f.name}-${i}`} file={f} />)}
         </ul>
       )}
 
+      {output.kind === 'files' && (
+        <ul className="space-y-2">
+          {output.files.map((f, i) => <FileResultRow key={`${f.name}-${i}`} file={f} />)}
+        </ul>
+      )}
       {output.kind === 'images' && (
         <div className="grid grid-cols-2 gap-3">
           {output.images.map((img, i) => (
@@ -278,6 +306,112 @@ function ResultPanel({ runner }: { runner: ToolRunner }) {
         </div>
       )}
     </div>
+  );
+}
+
+function ModeBadge() {
+  const { tool } = useToolContext();
+  const mode = MODE_BADGE[tool?.mode ?? 'local'];
+  return (
+    <span
+      title={mode.hint}
+      className={cn('ml-auto flex-shrink-0 text-[11px] font-semibold border rounded-full px-2 py-0.5', mode.className)}
+    >
+      {mode.label}
+    </span>
+  );
+}
+
+/** Sebelum → Sesudah, dengan persentase hemat atau tambahan. */
+function SizeComparison({ before, after }: { before: number; after: number }) {
+  const change = (1 - after / before) * 100;
+  const smaller = change >= 1;
+  const larger = change <= -1;
+  return (
+    <div className="flex items-center justify-between gap-3 bg-white border border-gray-100 rounded-xl px-3 py-2 shadow-sm text-sm">
+      <span className="text-gray-500">
+        {formatBytes(before)} <ArrowRight size={12} className="inline -mt-0.5 text-gray-400" />{' '}
+        <span className="font-semibold text-gray-900">{formatBytes(after)}</span>
+      </span>
+      <span
+        className={cn(
+          'text-xs font-semibold rounded-full px-2 py-0.5',
+          smaller ? 'bg-green-50 text-green-700' : larger ? 'bg-amber-50 text-amber-800' : 'bg-gray-100 text-gray-600',
+        )}
+      >
+        {smaller ? `Hemat ${change.toFixed(0)}%` : larger ? `Bertambah ${Math.abs(change).toFixed(0)}%` : 'Ukuran sama'}
+      </span>
+    </div>
+  );
+}
+
+/** Daftar tool lanjutan: hasil dikirim langsung ke tool tujuan tanpa unduh dan unggah ulang. */
+function ChainMenu({ file }: { file: PdfOutputFile }) {
+  const { tool, openTool } = useToolContext();
+  const [open, setOpen] = useState(false);
+  if (!tool || !openTool) return null;
+  const targets = chainTargets(tool.id);
+
+  function go(id: string) {
+    setHandoff(new File([file.bytes as BlobPart], `${file.name}.pdf`, { type: 'application/pdf' }));
+    openTool?.(id);
+  }
+
+  return (
+    <div>
+      <Button variant="ghost" size="md" className="w-full" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        Lanjut ke tool lain <ArrowRight size={16} />
+      </Button>
+      {open && (
+        <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Tool lanjutan">
+          {targets.map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => go(t.id)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-blue-300 hover:text-blue-700"
+              >
+                <Icon size={13} /> {t.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FileResultRow({ file }: { file: DownloadFile }) {
+  function download() {
+    const url = URL.createObjectURL(new Blob([file.bytes as BlobPart], { type: file.mime }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+  return (
+    <li className="bg-white border border-gray-100 rounded-xl p-3 shadow-sm space-y-2">
+      <div className="flex items-center gap-3">
+        {file.previewUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={file.previewUrl} alt="" className="h-10 w-8 object-cover rounded bg-gray-100 flex-shrink-0" />
+        ) : (
+          <div className="bg-blue-50 p-2 rounded-lg flex-shrink-0">
+            <FileText size={14} className="text-blue-600" />
+          </div>
+        )}
+        <span className="text-sm text-gray-800 flex-1 truncate">{file.name}</span>
+        <span className="text-xs text-gray-400">{formatBytes(file.bytes.length)}</span>
+      </div>
+      <Button variant="primary" size="md" className="w-full" onClick={download}>
+        <Download size={16} /> Unduh
+      </Button>
+    </li>
   );
 }
 
@@ -326,6 +460,7 @@ function PdfResultRow({ file }: { file: PdfOutputFile }) {
       {saveError && (
         <p role="alert" className="text-xs text-red-600">{saveError}</p>
       )}
+      <ChainMenu file={file} />
     </li>
   );
 }

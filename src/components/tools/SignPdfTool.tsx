@@ -10,7 +10,8 @@ import { PdfStatus } from './fields';
 import Button from '@/components/ui/Button';
 import type { ToolProps } from './types';
 import { PdfToolError } from '@/lib/pdf/errors';
-import { placementHeightFraction, signPdf, type SignaturePlacement } from '@/lib/pdf/sign';
+import { placementHeightFraction, type SignaturePlacement } from '@/lib/pdf/sign';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
 import { dataUrlToBytes } from '@/lib/pdf/signature-image';
 
 interface Placement {
@@ -167,7 +168,7 @@ export default function SignPdfTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={src.bytes !== null && placements.length > 0}
       runLabel={`Terapkan ${placements.length} Tanda Tangan`}
-      onRun={() => runner.run(async (report) => {
+      onRun={() => runner.run(async (report, signal) => {
         if (!src.bytes) throw new PdfToolError('PDF belum siap dibaca.');
         report(undefined, 'Menyiapkan tanda tangan…');
         const payload: SignaturePlacement[] = await Promise.all(
@@ -180,8 +181,7 @@ export default function SignPdfTool({ onBack }: ToolProps) {
             width: p.w,
           })),
         );
-        const bytes = await signPdf(src.bytes, payload, (done, total) =>
-          report(done / total, `Menempel tanda tangan ${done} dari ${total}…`));
+        const bytes = await callPdfWorker('sign', { pdf: src.bytes, placements: payload }, workerOptions(report, signal));
         return {
           kind: 'pdf',
           files: [{ name: `${baseName(file)}_ttd`, bytes }],

@@ -6,7 +6,8 @@ import PageStage from './PageStage';
 import { PDF_ACCEPT, baseName, usePdfPagePreview, useSinglePdfTool } from './hooks';
 import { PdfStatus, Segmented, SliderField } from './fields';
 import type { ToolProps } from './types';
-import { cropPdf, validateCropMargins, type CropMargins } from '@/lib/pdf/crop';
+import { validateCropMargins, type CropMargins } from '@/lib/pdf/crop';
+import { callPdfWorker, workerOptions } from '@/lib/pdf/worker/client';
 import { PdfToolError, toFriendlyMessage } from '@/lib/pdf/errors';
 
 const MAX_MARGIN = 45;
@@ -49,9 +50,13 @@ export default function CropPdfTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={src.bytes !== null && marginError === null}
       runLabel={scope === 'all' ? 'Potong Semua Halaman' : `Potong Halaman ${pageIndex + 1}`}
-      onRun={() => runner.run(async () => {
+      onRun={() => runner.run(async (report, signal) => {
         if (!src.bytes) throw new PdfToolError('PDF belum siap dibaca.');
-        const bytes = await cropPdf(src.bytes, { margins, scope, currentPageIndex: pageIndex });
+        const bytes = await callPdfWorker(
+          'crop',
+          { pdf: src.bytes, options: { margins, scope, currentPageIndex: pageIndex } },
+          workerOptions(report, signal),
+        );
         return {
           kind: 'pdf',
           files: [{ name: `${baseName(file)}_potong`, bytes }],

@@ -10,6 +10,7 @@ import type { ScannedPage, PageSize, Orientation } from '@/types';
 import { PAGE_SIZES } from '@/constants';
 import { getUsableOcrLayer } from '@/lib/ocr/layer';
 import { drawOcrLayer, embedOcrFont, placementForImageRect } from './ocr-layer';
+import { PdfToolError } from './errors';
 
 export interface PdfGenerateOptions {
   pages: ScannedPage[];
@@ -34,15 +35,6 @@ export type OcrLayerSkipReason = 'no-data' | 'page-changed';
 
 /** Pixel tolerance when comparing OCR image size with the embedded image size. */
 const OCR_SIZE_TOLERANCE_PX = 1;
-
-// Local PDF.js worker path served from /public/workers/ (offline-ready, zero CDN dependency)
-const LOCAL_PDFJS_WORKER_SRC = '/workers/pdf.worker.min.mjs';
-
-function configurePdfJsWorker(pdfjs: { GlobalWorkerOptions: { workerSrc: string } }): void {
-  if (pdfjs.GlobalWorkerOptions.workerSrc !== LOCAL_PDFJS_WORKER_SRC) {
-    pdfjs.GlobalWorkerOptions.workerSrc = LOCAL_PDFJS_WORKER_SRC;
-  }
-}
 
 async function resolveEmbeddableImage(
   pdfDoc: PDFDocument,
@@ -162,13 +154,18 @@ export async function generatePdf(options: PdfGenerateOptions): Promise<Uint8Arr
 /**
  * Merge multiple PDF Uint8Arrays into one.
  */
-export async function mergePdfs(pdfs: Uint8Array[]): Promise<Uint8Array> {
+export async function mergePdfs(
+  pdfs: Uint8Array[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<Uint8Array> {
   const merged = await PDFDocument.create();
+  let done = 0;
   for (const pdfBytes of pdfs) {
     const doc = await PDFDocument.load(pdfBytes);
     const pageIndices = doc.getPageIndices();
     const copied = await merged.copyPages(doc, pageIndices);
     copied.forEach(page => merged.addPage(page));
+    onProgress?.(++done, pdfs.length);
   }
   return merged.save();
 }
@@ -180,6 +177,7 @@ export async function mergePdfs(pdfs: Uint8Array[]): Promise<Uint8Array> {
 export async function splitPdf(
   pdfBytes: Uint8Array,
   ranges: Array<[number, number]>,
+  onProgress?: (done: number, total: number) => void,
 ): Promise<Uint8Array[]> {
   const src = await PDFDocument.load(pdfBytes);
   const results: Uint8Array[] = [];
@@ -191,6 +189,7 @@ export async function splitPdf(
     const copied  = await part.copyPages(src, indices);
     copied.forEach(p => part.addPage(p));
     results.push(await part.save());
+    onProgress?.(results.length, ranges.length);
   }
   return results;
 }
@@ -198,26 +197,25 @@ export async function splitPdf(
 /**
  * Delete pages from a PDF (0-indexed page numbers to delete).
  */
+/**
+ * Hapus halaman dengan membuat dokumen BARU berisi halaman yang dipertahankan.
+ * `removePage` pada dokumen yang sama membiarkan objek halaman terhapus tetap ada di
+ * file (ukuran tidak turun dan isinya masih bisa diambil).
+ */
 export async function deletePdfPages(
   pdfBytes: Uint8Array,
   pageIndices: number[],
 ): Promise<Uint8Array> {
-  const doc   = await PDFDocument.load(pdfBytes);
+  const src = await PDFDocument.load(pdfBytes);
   const toDelete = new Set(pageIndices);
-  // Remove in reverse order to avoid index shift
-  const sorted = [...toDelete].sort((a, b) => b - a);
-  for (const idx of sorted) {
-    if (idx >= 0 && idx < doc.getPageCount()) {
-      doc.removePage(idx);
-    }
-  }
-  return doc.save();
+  const keep = src.getPageIndices().filter((i) => !toDelete.has(i));
+  if (keep.length === 0) throw new PdfToolError('Tidak bisa menghapus semua halaman. Sisakan minimal satu halaman.');
+  const out = await PDFDocument.create();
+  const copied = await out.copyPages(src, keep);
+  copied.forEach((p) => out.addPage(p));
+  return out.save();
 }
 
-/**
- * Rotate specific pages (0-indexed).
- * rotation: 90 | 180 | 270
- */
 export async function rotatePdfPages(
   pdfBytes: Uint8Array,
   pageIndices: number[],
@@ -227,7 +225,9 @@ export async function rotatePdfPages(
   const toSet = new Set(pageIndices);
   doc.getPages().forEach((page, idx) => {
     if (toSet.has(idx)) {
-      page.setRotation(degrees(rotation));
+      // Tambahkan ke rotasi yang sudah ada (halaman scan sering sudah ber-/Rotate).
+      const current = page.getRotation().angle;
+      page.setRotation(degrees((((current + rotation) % 360) + 360) % 360));
     }
   });
   return doc.save();
@@ -254,75 +254,6 @@ export async function reorderPdfPages(
  *
  * Note: this re-encodes image data, which is lossy. We disclose this.
  */
-export async function compressPdf(
-  pdfBytes: Uint8Array,
-  quality = 0.7,
-): Promise<Uint8Array> {
-  // pdf-lib doesn't expose pixel-level re-encoding.
-  // We rebuild by rendering each page as a canvas and re-embedding.
-  // This requires PDF.js for rendering — if not available, return original.
-  try {
-    const pdfjs = await import('pdfjs-dist');
-    configurePdfJsWorker(pdfjs);
-
-    const loadingTask = pdfjs.getDocument({ data: pdfBytes });
-    const pdf         = await loadingTask.promise;
-    const output      = await PDFDocument.create();
-
-    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-      const page     = await pdf.getPage(pageNum);
-      const viewport = page.getViewport({ scale: 1.5 }); // maintain reasonable resolution
-      const canvas   = document.createElement('canvas');
-      canvas.width   = Math.round(viewport.width);
-      canvas.height  = Math.round(viewport.height);
-      const ctx = canvas.getContext('2d')!;
-      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-
-      const jpegDataUrl = canvas.toDataURL('image/jpeg', quality);
-      const base64      = jpegDataUrl.split(',')[1];
-      const image       = await output.embedJpg(base64);
-      const pdfPage     = output.addPage([viewport.width, viewport.height]);
-      pdfPage.drawImage(image, { x: 0, y: 0, width: viewport.width, height: viewport.height });
-    }
-
-    return output.save();
-  } catch {
-    // pdfjs-dist not available or failed — return original unchanged
-    console.warn('PDF compression requires pdfjs-dist. Returning original.');
-    return pdfBytes;
-  }
-}
-
-/**
- * Convert PDF pages to JPEG images.
- * Returns array of data URLs, one per page.
- */
-export async function pdfToImages(
-  pdfBytes: Uint8Array,
-  scale = 2.0,
-): Promise<string[]> {
-  const pdfjs = await import('pdfjs-dist');
-  configurePdfJsWorker(pdfjs);
-
-  const pdf    = await (await pdfjs.getDocument({ data: pdfBytes }).promise);
-  const images: string[] = [];
-
-  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-    const page     = await pdf.getPage(pageNum);
-    const viewport = page.getViewport({ scale });
-    const canvas   = document.createElement('canvas');
-    canvas.width   = Math.round(viewport.width);
-    canvas.height  = Math.round(viewport.height);
-    const ctx = canvas.getContext('2d')!;
-    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-    images.push(canvas.toDataURL('image/jpeg', 0.92));
-  }
-
-  return images;
-}
-
-// ─── Download helpers ─────────────────────────────────────────────────────────
-
 function triggerDownload(url: string, filename: string): void {
   const a = document.createElement('a');
   a.href = url;

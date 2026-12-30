@@ -44,3 +44,7 @@ next-env.d.ts
 
 # Disalin otomatis oleh `npm run sync:ort` (postinstall)
 public/workers/ort/
+
+# Disalin otomatis oleh `npm run sync:tesseract` (postinstall). Data bahasa di public/tesseract/lang di-commit.
+public/tesseract/core/
+public/tesseract/worker.min.js

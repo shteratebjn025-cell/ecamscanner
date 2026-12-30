@@ -2,7 +2,7 @@
 import { useState, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { ArrowRightIcon } from '@/components/landing/icons';
-import { CATEGORY_TABS, TOOL_META, type CategoryFilter } from '@/components/tools/meta';
+import { CATEGORY_TABS, TOOL_META, type CategoryFilter } from '@/lib/pdf/registry';
 import { cn } from '@/lib/utils/cn';
 
 export default function LandingTools() {

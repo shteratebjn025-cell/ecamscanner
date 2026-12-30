@@ -37,12 +37,13 @@ export default function OcrPdfTool({ onBack }: ToolProps) {
       runner={runner}
       canRun={src.bytes !== null}
       runLabel="Jalankan OCR"
-      onRun={() => runner.run(async (report) => {
+      onRun={() => runner.run(async (report, signal) => {
         if (!src.bytes) throw new PdfToolError('PDF belum siap dibaca.');
         const result = await ocrPdf(
           src.bytes,
           { lang, dpi, skipPagesWithText },
           (p) => report(p.fraction, p.label),
+          signal,
         );
 
         const parts = [

@@ -63,10 +63,19 @@ async function countPageChars(pdf: PDFDocumentProxy, pageIndex: number): Promise
   }
 }
 
+/** Promise yang ditolak dengan AbortError saat `signal` dibatalkan. */
+function abortRejection(signal: AbortSignal): Promise<never> {
+  return new Promise<never>((_, reject) => {
+    if (signal.aborted) reject(new DOMException('Dibatalkan', 'AbortError'));
+    else signal.addEventListener('abort', () => reject(new DOMException('Dibatalkan', 'AbortError')), { once: true });
+  });
+}
+
 export async function ocrPdf(
   pdfBytes: Uint8Array,
   options: OcrPdfOptions,
   onProgress?: (p: OcrPdfProgress) => void,
+  signal?: AbortSignal,
 ): Promise<OcrPdfResult> {
   if (!(options.dpi >= 72 && options.dpi <= 600)) throw new PdfToolError('Resolusi OCR tidak valid.');
 
@@ -77,11 +86,15 @@ export async function ocrPdf(
 
   const pdf = await openPdfDocument(pdfBytes);
   let engine: OcrEngine | null = null;
+  // Membatalkan di tengah pengenalan satu halaman: matikan worker agar recognize() segera berhenti.
+  const onAbort = () => { void engine?.terminate(); };
+  signal?.addEventListener('abort', onAbort);
   try {
     const total = pdf.numPages;
     const report = (fraction: number, label: string) => onProgress?.({ fraction, label });
 
     for (let i = 0; i < total; i++) {
+      signal?.throwIfAborted();
       const where = `Halaman ${i + 1} dari ${total}`;
       report(i / total, `${where}: memeriksa…`);
 
@@ -92,10 +105,16 @@ export async function ocrPdf(
 
       // Created on first use, so a document whose pages all have text never downloads the OCR engine.
       if (!engine) {
+        const creating = createOcrEngine(options.lang, (p) =>
+          report(i / total, `${where}: memuat mesin OCR ${Math.round(p.progress * 100)}%…`));
         try {
-          engine = await createOcrEngine(options.lang, (p) =>
-            report(i / total, `${where}: memuat mesin OCR ${Math.round(p.progress * 100)}%…`));
+          // Batal saat mesin masih dimuat: berhenti menunggu, dan matikan mesin begitu siap.
+          engine = signal ? await Promise.race([creating, abortRejection(signal)]) : await creating;
         } catch (err) {
+          if (signal?.aborted) {
+            void creating.then((e) => e.terminate()).catch(() => undefined);
+            throw err;
+          }
           throw new PdfToolError(err instanceof OcrError ? err.message : 'Mesin OCR gagal dimuat.');
         }
       }
@@ -108,10 +127,12 @@ export async function ocrPdf(
 
       const canvas = await renderPageToCanvas(pdf, i + 1, scale);
       try {
-        const result = await engine.recognize(canvas, {
+        const recognizing = engine.recognize(canvas, {
           geometryKey: `pdf-page-${i}`,
           onProgress: (p) => report((i + p.progress) / total, `${where}: ${p.status} ${Math.round(p.progress * 100)}%`),
         });
+        // Worker yang dimatikan saat batal tidak menyelesaikan promise ini, jadi jangan menunggunya.
+        const result = signal ? await Promise.race([recognizing, abortRejection(signal)]) : await recognizing;
         if (result.error) pagesFailed.push({ pageIndex: i, message: result.error });
         else if (!result.layer) pagesBlank.push(i);
         else layers.set(i, result.layer);
@@ -121,6 +142,7 @@ export async function ocrPdf(
       }
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     await engine?.terminate();
     closePdfDocument(pdf);
   }
@@ -139,6 +161,7 @@ export async function ocrPdf(
     throw new PdfToolError('Tidak ada teks yang dikenali. Coba pilih bahasa lain atau gunakan resolusi yang lebih tinggi.');
   }
 
+  signal?.throwIfAborted();
   // Add the invisible text to the original pages.
   const doc = await PDFDocument.load(pdfBytes);
   const font = await embedOcrFont(doc);
