@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "id.my.ecamscanpdf.app",
+      "sha256_cert_fingerprints": [
+        "B9:28:AB:A7:2F:BE:A9:C0:98:A0:2D:EE:BA:2F:AF:1B:D4:4D:83:2D:0D:78:98:1C:33:D0:B6:A3:4B:F8:35:7D"
+      ]
+    }
+  }
+]

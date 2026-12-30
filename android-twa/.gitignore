@@ -1,0 +1,10 @@
+# Hasil build dan berkas lokal Gradle/Android
+build/
+app/build/
+.gradle/
+local.properties
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
