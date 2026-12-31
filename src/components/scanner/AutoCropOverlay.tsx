@@ -135,9 +135,19 @@ export default function AutoCropOverlay({
                 x="0"
                 y={beamTop}
                 width="100"
-                height={Math.max(beamHeight * 0.18, 4)}
+                height={Math.max(beamHeight * 0.3, 6)}
                 fill="url(#autoscan-gradient)"
-                opacity="0.55"
+                opacity="0.75"
+              />
+              {/* Garis terang di ujung sapuan agar geraknya jelas terlihat */}
+              <rect
+                className="autoscan-beam-line"
+                x="0"
+                y={beamTop + Math.max(beamHeight * 0.3, 6) - 1.2}
+                width="100"
+                height="1.2"
+                fill="#5EEAD4"
+                opacity="0.95"
               />
             </g>
             <defs>
