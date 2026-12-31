@@ -134,6 +134,10 @@ export interface ScannedPage {
   ocrText: string;
   /** Word boxes from OCR. Optional: absent on pages OCR'd before this existed or restored from the cloud. */
   ocrLayer?: OcrLayer;
+  /** Confidence (0..1) of the engine detection that produced `cropRegion` when auto-crop ran. */
+  autoCropConfidence?: number;
+  /** True when auto-crop used a low-confidence quad and the page still needs a manual crop check. */
+  needsCropReview?: boolean;
 }
 
 export interface ScannedDocument {
@@ -166,6 +170,7 @@ export type AppStep =
   | 'camera'
   | 'gallery'
   | 'crop'
+  | 'auto-crop'
   | 'enhance'
   | 'pages'
   | 'export';

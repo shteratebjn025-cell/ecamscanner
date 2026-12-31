@@ -73,6 +73,23 @@ export const EXPORT_MAX_DIM = 4000;
 /** Max dimension for detection proxy — keep detection fast */
 export const DETECTION_MAX_DIM = 480;
 
+// ─── Auto-crop flow (CamScanner-style snap) ──────────────────────────────────
+
+/**
+ * Minimum detection confidence to apply the perspective crop automatically
+ * (without opening the manual CropEditor). Below this the user adjusts corners.
+ */
+export const AUTO_CROP_MIN_CONFIDENCE = 0.55;
+
+/**
+ * Confidence under which a page keeps a "Cek Potongan" badge in PageManager so
+ * the user knows which auto-cropped page may need manual tidy-up.
+ */
+export const AUTO_CROP_REVIEW_CONFIDENCE = 0.45;
+
+/** Duration of the snap/scan animation before auto-processing continues (ms). */
+export const AUTO_CROP_ANIM_MS = 650;
+
 /** Max dimension for filter preview thumbnails in FilterSelector */
 export const FILTER_THUMB_DIM = 180;
 

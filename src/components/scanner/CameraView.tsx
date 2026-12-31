@@ -30,7 +30,7 @@ import { preloadOpenCV } from '@/lib/image-processing/opencv-full-detector';
 // ─── Props ────────────────────────────────────────────────────────────────────
 
 interface CameraViewProps {
-  onCapture:         (dataUrl: string, detectedCrop: CropRegion | null) => void;
+  onCapture:         (dataUrl: string, detectedCrop: CropRegion | null, detectedConfidence?: number) => void;
   onClose:           () => void;
   onGalleryFallback: () => void;
 }
@@ -86,7 +86,7 @@ export default function CameraView({
     videoRef,
     overlayRef,
     debugRef,
-    onCapture: (dataUrl, crop) => onCapture(dataUrl, crop),
+    onCapture: (dataUrl, crop, confidence) => onCapture(dataUrl, crop, confidence),
     onError:   (err) => console.warn('[CameraView] camera error', err),
   });
 

@@ -181,6 +181,44 @@ html { scroll-behavior: smooth; }
   .lift, .lift-icon { transition: none; }
 }
 
+/* ─── Auto-crop snap overlay (Potong Otomatis) ────────────────────────────── */
+@keyframes autoscanDraw {
+  from { stroke-dashoffset: 1; }
+  to   { stroke-dashoffset: 0; }
+}
+.autoscan-quad {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: autoscanDraw 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards, autoscanPulse 0.9s ease-in-out 0.3s infinite;
+  filter: drop-shadow(0 0 6px rgb(20 184 166 / 0.65));
+}
+@keyframes autoscanPulse {
+  0%, 100% { stroke-width: 0.7; }
+  50%      { stroke-width: 1.1; }
+}
+@keyframes autoscanSweep {
+  from { transform: translateY(0); }
+  to   { transform: translateY(105); }
+}
+.autoscan-beam {
+  animation: autoscanSweep 0.55s cubic-bezier(0.4, 0, 0.2, 1) 0.1s 1 forwards;
+}
+@keyframes autoscanPop {
+  0%   { opacity: 0; transform: scale(0.2); }
+  70%  { opacity: 1; transform: scale(1.3); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.autoscan-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: autoscanPop 0.3s ease-out 0.15s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .autoscan-quad, .autoscan-beam, .autoscan-dot { animation: none; }
+  .autoscan-quad { stroke-dashoffset: 0; }
+  .autoscan-dot { opacity: 1; }
+}
+
 /* ─── App shell background: grid tipis seperti landing ───────────────────── */
 .app-bg {
   background-color: #f8fafc;

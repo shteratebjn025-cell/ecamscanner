@@ -16,16 +16,23 @@ interface CropEditorProps {
 type CornerKey = 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
 // Order: TL, TR, BR, BL (matches CropRegion)
 const CORNER_KEYS: CornerKey[] = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
-const HANDLE_R = 24; // visual radius px
-const HIT_R    = 48; // touch hit area px (larger for mobile)
+// CamScanner-style compact handles: small visible dot + ring, precise look.
+const HANDLE_R = 12; // visual radius px
+// Invisible touch hit radius: 2×26 = 52px ≥ 44×44 minimum hit target.
+const HIT_R    = 26;
+// Safe padding around the drawn photo inside the canvas so edge/corner handles
+// are never clipped by the canvas or the overflow-hidden stage container.
+const CANVAS_PAD = 34;
 
 export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBack }: CropEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef    = useRef<HTMLCanvasElement>(null);
   const imgRef       = useRef<HTMLImageElement | null>(null);
 
-  // displaySize: canvas size in CSS pixels
+  // displaySize: canvas size in CSS pixels (photo + padding on every side)
   const [displaySize, setDisplaySize] = useState({ w: 0, h: 0 });
+  // photoSize: drawn photo size inside the canvas (offset by CANVAS_PAD)
+  const photoSizeRef   = useRef({ w: 0, h: 0 });
   const [crop, setCrop]               = useState<CropRegion | null>(null);
   const [loaded, setLoaded]           = useState(false);
   const [activeCorner, setActiveCorner] = useState<CornerKey | null>(null);
@@ -40,25 +47,25 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
   useEffect(() => { displaySizeRef.current = displaySize; });
   useEffect(() => { activeRef.current = activeCorner; }, [activeCorner]);
 
-  // Convert original image px → canvas CSS px
+  // Convert original image px → canvas CSS px (photo is inset by CANVAS_PAD)
   const toCanvas = useCallback((pt: { x: number; y: number }) => {
     const img = imgRef.current;
-    const ds  = displaySizeRef.current;
-    if (!img || !ds.w) return pt;
+    const ph  = photoSizeRef.current;
+    if (!img || !ph.w) return pt;
     return {
-      x: (pt.x / img.naturalWidth)  * ds.w,
-      y: (pt.y / img.naturalHeight) * ds.h,
+      x: (pt.x / img.naturalWidth)  * ph.w + CANVAS_PAD,
+      y: (pt.y / img.naturalHeight) * ph.h + CANVAS_PAD,
     };
   }, []);
 
   // Convert canvas CSS px → original image px
   const toOriginal = useCallback((pt: { x: number; y: number }) => {
     const img = imgRef.current;
-    const ds  = displaySizeRef.current;
-    if (!img || !ds.w) return pt;
+    const ph  = photoSizeRef.current;
+    if (!img || !ph.w) return pt;
     return {
-      x: (pt.x / ds.w)  * img.naturalWidth,
-      y: (pt.y / ds.h) * img.naturalHeight,
+      x: ((pt.x - CANVAS_PAD) / ph.w) * img.naturalWidth,
+      y: ((pt.y - CANVAS_PAD) / ph.h) * img.naturalHeight,
     };
   }, []);
 
@@ -68,7 +75,8 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
     const img    = imgRef.current;
     const c      = cropRef.current;
     const ds     = displaySizeRef.current;
-    if (!canvas || !img || !c || !ds.w) return;
+    const ph     = photoSizeRef.current;
+    if (!canvas || !img || !c || !ds.w || !ph.w) return;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -82,9 +90,9 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
       ctx.scale(dpr, dpr);
     }
 
-    // Draw photo — full quality via CSS size
+    // Draw photo — inset by CANVAS_PAD so corner handles are never clipped
     ctx.clearRect(0, 0, ds.w, ds.h);
-    ctx.drawImage(img, 0, 0, ds.w, ds.h);
+    ctx.drawImage(img, CANVAS_PAD, CANVAS_PAD, ph.w, ph.h);
 
     const pts = CORNER_KEYS.map(k => toCanvas(c[k]));
 
@@ -107,7 +115,7 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
     pts.forEach(p => ctx.lineTo(p.x, p.y));
     ctx.closePath();
     ctx.clip();
-    ctx.drawImage(img, 0, 0, ds.w, ds.h);
+    ctx.drawImage(img, CANVAS_PAD, CANVAS_PAD, ph.w, ph.h);
     ctx.restore();
 
     // Crop border
@@ -139,22 +147,20 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
       ctx.beginPath(); ctx.moveTo(vx0, vy0); ctx.lineTo(vx1, vy1); ctx.stroke();
     }
 
-    // Corner handles — large circle with crosshair
+    // Corner handles — compact ring + dot (CamScanner-style), big invisible hit area
     const actKey = activeRef.current;
     pts.forEach((p, i) => {
       const isActive = CORNER_KEYS[i] === actKey;
-      // Outer ring
       ctx.beginPath();
       ctx.arc(p.x, p.y, HANDLE_R, 0, Math.PI * 2);
-      ctx.fillStyle = isActive ? 'rgba(20,184,166,0.3)' : 'rgba(0,0,0,0.3)';
+      ctx.fillStyle = isActive ? 'rgba(20,184,166,0.35)' : 'rgba(0,0,0,0.35)';
       ctx.fill();
       ctx.strokeStyle = isActive ? '#14B8A6' : '#fff';
-      ctx.lineWidth   = 3;
+      ctx.lineWidth   = 2;
       ctx.stroke();
 
-      // Inner filled circle
       ctx.beginPath();
-      ctx.arc(p.x, p.y, HANDLE_R * 0.5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, HANDLE_R * 0.42, 0, Math.PI * 2);
       ctx.fillStyle = isActive ? '#14B8A6' : '#fff';
       ctx.fill();
     });
@@ -175,11 +181,11 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
       const measure = () => {
         requestAnimationFrame(() => {
           const container = containerRef.current;
-          // Available space
-          const maxW = container?.clientWidth  || (window.innerWidth - 16);
-          const maxH = container?.clientHeight || Math.round(window.innerHeight * 0.68);
+          // Available space — reserve the safe padding twice per axis
+          const maxW = (container?.clientWidth  || (window.innerWidth - 16)) - CANVAS_PAD * 2;
+          const maxH = (container?.clientHeight || Math.round(window.innerHeight * 0.68)) - CANVAS_PAD * 2;
 
-          if (!maxW || !maxH) {
+          if (maxW <= 0 || maxH <= 0) {
             // Container not ready yet, try again
             setTimeout(measure, 50);
             return;
@@ -189,7 +195,8 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
           const w = Math.max(1, Math.round(img.naturalWidth  * scale));
           const h = Math.max(1, Math.round(img.naturalHeight * scale));
 
-          setDisplaySize({ w, h });
+          photoSizeRef.current = { w, h };
+          setDisplaySize({ w: w + CANVAS_PAD * 2, h: h + CANVAS_PAD * 2 });
           setCrop(initialCrop ?? defaultCropRegion(img.naturalWidth, img.naturalHeight));
           setLoaded(true);
         });
@@ -227,9 +234,10 @@ export default function CropEditor({ imageDataUrl, initialCrop, onConfirm, onBac
   }
 
   function moveCorner(key: CornerKey, x: number, y: number) {
+    const ph = photoSizeRef.current;
     const clamped = {
-      x: Math.max(0, Math.min(displaySize.w, x)),
-      y: Math.max(0, Math.min(displaySize.h, y)),
+      x: Math.max(CANVAS_PAD, Math.min(CANVAS_PAD + ph.w, x)),
+      y: Math.max(CANVAS_PAD, Math.min(CANVAS_PAD + ph.h, y)),
     };
     const orig = toOriginal(clamped);
     setCrop(prev => prev ? { ...prev, [key]: orig } : prev);

@@ -137,7 +137,8 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
     setView('main');
     // Preserve the immutable raw source. The new corners remain in raw-source
     // coordinates so the next “Potong” starts from the correct full image.
-    const updated = { ...current, cropRegion };
+    // The user reviewed (and possibly moved) the corners — clear the review flag.
+    const updated = { ...current, cropRegion, needsCropReview: false };
     setCurrent(updated);
     await renderPage(updated);
   }

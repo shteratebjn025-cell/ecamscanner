@@ -9,6 +9,7 @@ import {
   Cloud,
   CloudOff,
   Cpu,
+  Crop,
   Sparkles,
   RefreshCw,
   CheckCircle2,
@@ -32,6 +33,11 @@ import {
   type DetectionMode,
   type HybridDetectorStatus,
 } from '@/lib/realtime-scanner/detection-settings';
+import {
+  isAutoCropEnabled,
+  setAutoCropEnabled,
+  AUTO_CROP_SETTINGS_EVENT,
+} from '@/lib/settings/auto-crop';
 import { APP_NAME, APP_VERSION } from '@/constants';
 
 export default function SettingsPage() {
@@ -45,6 +51,9 @@ export default function SettingsPage() {
   const [detectionMode, setModeState]       = useState<DetectionMode>('hybrid');
   const [detectorStatus, setDetectorStatus] = useState<HybridDetectorStatus | null>(null);
   const [checkingEngine, setCheckingEngine] = useState(true);
+
+  // Auto-crop flow state ("Potong Otomatis")
+  const [autoCropOn, setAutoCropOn] = useState(true);
 
   const supabaseOn = isSupabaseConfigured();
 
@@ -72,6 +81,7 @@ export default function SettingsPage() {
       setStorage(est);
       setModeState(getDetectionMode());
       setDetectorStatus(status);
+      setAutoCropOn(isAutoCropEnabled());
       setCheckingEngine(false);
     }
     load();
@@ -82,9 +92,15 @@ export default function SettingsPage() {
       if (detail?.status) setDetectorStatus(detail.status);
     };
     window.addEventListener(DETECTION_SETTINGS_EVENT, onSettingsSync);
+    const onAutoCropSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') setAutoCropOn(detail.enabled);
+    };
+    window.addEventListener(AUTO_CROP_SETTINGS_EVENT, onAutoCropSync);
     return () => {
       active = false;
       window.removeEventListener(DETECTION_SETTINGS_EVENT, onSettingsSync);
+      window.removeEventListener(AUTO_CROP_SETTINGS_EVENT, onAutoCropSync);
     };
   }, []);
 
@@ -323,6 +339,42 @@ export default function SettingsPage() {
                 )}
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* Auto-crop flow section */}
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 border-b border-gray-100">
+            <div className="flex items-center gap-2">
+              <Crop size={16} className="text-teal-600" />
+              <h2 className="font-semibold text-gray-900 text-sm">Alur Scan</h2>
+            </div>
+          </div>
+          <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-gray-900">Potong Otomatis</p>
+              <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
+                Saat tepi dokumen terdeteksi dengan yakin, scan langsung dipotong dan diproses
+                otomatis (dengan animasi singkat). Jika nonaktif atau deteksi tidak yakin, Anda
+                akan menyesuaikan sudut secara manual sebelum diproses.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoCropOn}
+              aria-label="Potong Otomatis"
+              onClick={() => {
+                const next = !autoCropOn;
+                setAutoCropOn(next);
+                setAutoCropEnabled(next);
+              }}
+              className={`w-11 h-6 rounded-full transition-colors relative flex-shrink-0 ${autoCropOn ? 'bg-teal-500' : 'bg-gray-300'}`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${autoCropOn ? 'translate-x-5' : 'translate-x-0'}`}
+              />
+            </button>
           </div>
         </div>
 

@@ -47,8 +47,10 @@ export interface RealtimeScannerOptions {
   overlayRef: RefObject<HTMLCanvasElement | null>;
   /** Optional canvas that receives the OpenCV edge-map preview while debug mode is on. */
   debugRef?:  RefObject<HTMLCanvasElement | null>;
-  /** Called when a frame is captured (auto or manual). */
-  onCapture:  (dataUrl: string, crop: CropRegion) => void;
+  /** Called when a frame is captured (auto or manual). The optional confidence
+   *  is the realtime engine's latest score — forwarded for the auto-crop gate,
+   *  never used to alter detection itself. */
+  onCapture:  (dataUrl: string, crop: CropRegion, confidence?: number) => void;
   /** Called when an error occurs. */
   onError?:   (err: CameraError) => void;
   autoCaptureConfig?: Partial<AutoCaptureConfig>;
@@ -176,6 +178,8 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   const noDetectFrames   = useRef(0);
   // Debug preview toggle, readable from the RAF loop without stale closures
   const debugEnabledRef  = useRef(false);
+  // Latest realtime detection confidence — attached to the capture callback.
+  const lastConfidenceRef = useRef(0);
 
   // ─── Worker init (once) ───────────────────────────────────────────────────
   useEffect(() => {
@@ -296,6 +300,8 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
           }
 
           lastStatusRef.current = status;
+          // Keep the capture-attached confidence in sync: no detection → no score.
+          if (status === 'not-found') lastConfidenceRef.current = 0;
 
           // 7. Auto capture gate — never auto-trigger on a held/missed frame
           const liveValid = !!validCorners && !isHeld;
@@ -318,6 +324,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
           setDetectionStatus(prev => prev !== status ? status : prev);
           setCorners(validCorners);
           setConfidence(detResult.confidence);
+          lastConfidenceRef.current = detResult.confidence;
           setQuality(qual);
           if (!isHeld) {
             setStableFrames(stability.stableFrames);
@@ -379,7 +386,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       const result = captureFullResolutionFrame(video, region);
       captureCtrlRef.current.onCaptureDispatched();
       setScanState('processing');
-      onCapture(result.dataUrl, result.cropRegion);
+      onCapture(result.dataUrl, result.cropRegion, lastConfidenceRef.current);
     } catch (err) {
       console.error('[RealtimeScanner] Capture failed:', err);
       captureInFlight.current = false;
@@ -410,6 +417,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     lastCornersRef.current = null;
     noDetectFrames.current = 0;
     captureInFlight.current = false;
+    lastConfidenceRef.current = 0;
 
     let result: OpenCameraResult;
     try {
@@ -532,6 +540,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     smoothedCornersRef.current = null;
     lastCornersRef.current = null;
     noDetectFrames.current = 0;
+    lastConfidenceRef.current = 0;
     setScanState('searching');
   }, []);
 

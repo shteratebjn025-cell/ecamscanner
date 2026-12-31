@@ -98,6 +98,13 @@ function SortablePageCard({
           {index + 1}
         </div>
 
+        {/* Auto-crop low-confidence review badge */}
+        {page.needsCropReview && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 bg-amber-500/90 text-white text-[9px] font-semibold px-1.5 py-0.5 rounded shadow">
+            Cek Potongan
+          </div>
+        )}
+
         {/* Filter badge */}
         <div className="absolute bottom-2 left-2 bg-black/50 text-white/80 text-[9px] px-1.5 py-0.5 rounded">
           {FILTER_LABELS[page.filter] ?? page.filter}

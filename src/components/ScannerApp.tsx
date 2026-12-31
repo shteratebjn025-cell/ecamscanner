@@ -5,6 +5,7 @@ import AppShell from '@/components/layout/AppShell';
 import DashboardHome from '@/components/dashboard/DashboardHome';
 import CameraView from '@/components/scanner/CameraView';
 import CropEditor from '@/components/scanner/CropEditor';
+import AutoCropOverlay from '@/components/scanner/AutoCropOverlay';
 import ImageEditor from '@/components/scanner/ImageEditor';
 import PageManager from '@/components/scanner/PageManager';
 import ExportModal from '@/components/scanner/ExportModal';
@@ -167,7 +168,8 @@ export default function ScannerApp() {
         {fileInputEl}
         {globalOverlays}
         <CameraView
-          onCapture={(dataUrl, detectedCrop) => handleImageAcquired(dataUrl, detectedCrop)}
+          onCapture={(dataUrl, detectedCrop, detectedConfidence) =>
+            handleImageAcquired(dataUrl, detectedCrop, detectedConfidence)}
           onClose={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
           onGalleryFallback={() => {
             setStep('dashboard');
@@ -211,6 +213,22 @@ export default function ScannerApp() {
           </button>
           <button onClick={() => setStep('pages')} className="text-white/70 text-sm mt-2">Batal</button>
         </div>
+      </>
+    );
+  }
+
+  if (state.step === 'auto-crop' && state.currentImage && state.currentCrop) {
+    return narrow(
+      <>
+        {fileInputEl}
+        {globalOverlays}
+        <AutoCropOverlay
+          imageDataUrl={state.currentImage}
+          crop={state.currentCrop}
+          confidence={state.currentCropConfidence}
+          onAutoConfirm={handleCropConfirmed}
+          onManualAdjust={() => setStep('crop')}
+        />
       </>
     );
   }

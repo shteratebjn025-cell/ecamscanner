@@ -79,6 +79,9 @@ function migratePage(raw: any): ScannedPage {
     ocrText:          raw.ocrText    ?? '',
     // Optional word boxes for the searchable-PDF layer; older records simply do not have them.
     ocrLayer:         Array.isArray(raw.ocrLayer?.words) ? (raw.ocrLayer as OcrLayer) : undefined,
+    // Auto-crop telemetry (optional): detection confidence + manual-review flag.
+    autoCropConfidence: typeof raw.autoCropConfidence === 'number' ? raw.autoCropConfidence : undefined,
+    needsCropReview:    raw.needsCropReview === true,
   };
 }
 

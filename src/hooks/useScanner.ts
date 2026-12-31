@@ -4,12 +4,19 @@ import { v4 as uuidv4 } from 'uuid';
 import type { ScannedPage, CropRegion, FilterId, AppStep, EnhancementSettings, OcrLayer, OcrStatus } from '@/types';
 import { defaultEnhancementSettings, normalizeFilterId } from '@/types';
 import { detectEdgesFull } from '@/lib/image-processing/edge-detection';
-import { autoDetectCrop } from '@/lib/image-processing/auto-crop';
+import { autoDetectCropDetailed } from '@/lib/image-processing/auto-crop';
 import { detectDocumentOpenCV } from '@/lib/image-processing/opencv-full-detector';
 import { renderPageFromOriginal } from '@/lib/image-processing/page-renderer';
 import { saveDocumentEverywhere } from '@/lib/storage/documents';
 import { generateDocumentName } from '@/lib/utils/date';
-import { SUPPORTED_IMAGE_TYPES, MAX_FILE_SIZE_BYTES, MAX_PAGES } from '@/constants';
+import { isAutoCropEnabled } from '@/lib/settings/auto-crop';
+import {
+  SUPPORTED_IMAGE_TYPES,
+  MAX_FILE_SIZE_BYTES,
+  MAX_PAGES,
+  AUTO_CROP_MIN_CONFIDENCE,
+  AUTO_CROP_REVIEW_CONFIDENCE,
+} from '@/constants';
 import { normalizeOrientation } from '@/lib/image-processing/exif';
 
 export interface ScannerState {
@@ -17,6 +24,8 @@ export interface ScannerState {
   pages: ScannedPage[];
   currentImage: string | null;
   currentCrop: CropRegion | null;
+  /** Confidence (0..1) deteksi yang menghasilkan `currentCrop`. */
+  currentCropConfidence: number;
   pendingPage: ScannedPage | null;
   editingIndex: number | null;
   documentName: string;
@@ -34,6 +43,7 @@ function makeInitialState(): ScannerState {
     pages: [],
     currentImage: null,
     currentCrop: null,
+    currentCropConfidence: 0,
     pendingPage: null,
     editingIndex: null,
     documentName: 'Scan_Document',
@@ -103,12 +113,14 @@ export function useScanner() {
       editingIndex: null,
       currentImage: null,
       currentCrop: null,
+      currentCropConfidence: 0,
     }));
   }, []);
 
   const handleImageAcquired = useCallback(async (
     dataUrl: string,
     detectedCrop?: CropRegion | null,
+    detectedConfidence?: number,
   ) => {
     setState((s) => ({ ...s, processing: true, processingLabel: 'Mendeteksi dokumen...', currentImage: null, error: null }));
     try {
@@ -120,6 +132,7 @@ export function useScanner() {
       });
 
       let finalCrop: CropRegion;
+      let cropConfidence: number;
 
       if (detectedCrop) {
         // Realtime corners are in video pixel coordinates. The captured JPEG is drawn
@@ -143,26 +156,37 @@ export function useScanner() {
           // Full-res detection succeeded — use these corners (more accurate)
           const [tl, tr, br, bl] = fullResResult.selected.corners;
           finalCrop = { topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl };
+          cropConfidence = fullResResult.selected.confidence;
         } else {
-          // Full-res detection failed or low confidence — use realtime corners as-is
+          // Full-res detection failed or low confidence — use realtime corners as-is,
+          // scored with the realtime engine confidence passed by the camera hook.
           finalCrop = detectedCrop;
+          cropConfidence = detectedConfidence ?? 0;
         }
       } else {
         // Tanpa crop realtime (upload galeri / snap manual): ONNX -> OpenCV -> tepi JS -> area penuh
-        finalCrop = await autoDetectCrop(dataUrl);
+        const detailed = await autoDetectCropDetailed(dataUrl);
+        finalCrop = detailed.crop;
+        cropConfidence = detailed.confidence;
       }
+
+      // Alur Potong Otomatis (CamScanner-style): quad yakin → animasi snap →
+      // proses perspektif otomatis. Confidence rendah / toggle OFF → CropEditor manual.
+      const autoPath = isAutoCropEnabled() && cropConfidence >= AUTO_CROP_MIN_CONFIDENCE;
       setState((s) => ({
         ...s,
         currentImage: dataUrl,
         currentCrop: finalCrop,
+        currentCropConfidence: cropConfidence,
         processing: false,
-        step: 'crop',
+        step: autoPath ? 'auto-crop' : 'crop',
       }));
     } catch {
       setState((s) => ({
         ...s,
         currentImage: dataUrl,
         currentCrop: null,
+        currentCropConfidence: 0,
         processing: false,
         step: 'crop',
       }));
@@ -176,7 +200,14 @@ export function useScanner() {
       const img = s.currentImage;
       if (!img) return { ...s, processing: false };
 
-      processCrop(img, crop).then((page) => {
+      // Quad yang dipakai (otomatis maupun manual) dicatat agar tombol "Potong"
+      // di ImageEditor bisa membuka CropEditor pada posisi sudut terakhir.
+      const autoConf = s.step === 'auto-crop' ? s.currentCropConfidence : undefined;
+      processCrop(img, crop, {
+        autoCropConfidence: autoConf,
+        // Auto path hanya tercapai saat confidence >= gate, jadi review tidak perlu.
+        needsReview: false,
+      }).then((page) => {
         setState((prev) => ({
           ...prev,
           pendingPage: page,
@@ -212,6 +243,7 @@ export function useScanner() {
         editingIndex: null,
         currentImage: null,
         currentCrop: null,
+        currentCropConfidence: 0,
         step: 'pages',
       };
     });
@@ -349,24 +381,36 @@ export function useScanner() {
       return;
     }
 
-    // Multiple files → process all and add to pages
+    // Multiple files → sequential auto-crop (progress shown) and add to pages.
+    // CropEditor tidak dibuka satu per satu; halaman dengan confidence rendah
+    // ditandai "Cek Potongan" di PageManager agar user tahu mana yang perlu dirapikan.
+    const filesToProcess = validFiles.slice(0, MAX_PAGES);
     setState((s) => ({
       ...s,
       processing: true,
-      processingLabel: `Memproses ${validFiles.length} gambar...`,
+      processingLabel: `Memotong otomatis 1/${filesToProcess.length}...`,
       error: null,
     }));
 
     const processedPages: ScannedPage[] = [];
-    for (const file of validFiles.slice(0, MAX_PAGES)) {
+    for (let i = 0; i < filesToProcess.length; i++) {
+      const file = filesToProcess[i];
       try {
         const dataUrl = await readFileAsDataUrl(file);
         const normalized = await normalizeOrientation(file, dataUrl);
-        const page = await processMultiFileImage(normalized);
+        const detailed = await autoDetectCropDetailed(normalized);
+        const page = await processCrop(normalized, detailed.crop, {
+          autoCropConfidence: detailed.confidence,
+          needsReview: detailed.confidence < AUTO_CROP_REVIEW_CONFIDENCE,
+        });
         processedPages.push(page);
       } catch {
         // Skip individual failures, continue with others
       }
+      setState((s) => ({
+        ...s,
+        processingLabel: `Memotong otomatis ${Math.min(i + 2, filesToProcess.length)}/${filesToProcess.length}...`,
+      }));
     }
 
     if (processedPages.length === 0) {
@@ -444,7 +488,11 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-async function processCrop(imageDataUrl: string, crop: CropRegion): Promise<ScannedPage> {
+async function processCrop(
+  imageDataUrl: string,
+  crop: CropRegion,
+  meta?: { autoCropConfidence?: number; needsReview?: boolean },
+): Promise<ScannedPage> {
   const img = new Image();
   await new Promise<void>((res, rej) => {
     img.onload = () => res();
@@ -472,11 +520,8 @@ async function processCrop(imageDataUrl: string, crop: CropRegion): Promise<Scan
     height:              0,
     ocrStatus:           'not-started',
     ocrText:             '',
+    autoCropConfidence:  meta?.autoCropConfidence,
+    needsCropReview:     meta?.needsReview ?? false,
   };
   return { ...page, ...(await renderPageFromOriginal(page)) };
-}
-/** Process multi-file upload images: auto-detect + auto-crop + default filter */
-async function processMultiFileImage(imageDataUrl: string): Promise<ScannedPage> {
-  const crop = await autoDetectCrop(imageDataUrl);
-  return processCrop(imageDataUrl, crop);
 }
