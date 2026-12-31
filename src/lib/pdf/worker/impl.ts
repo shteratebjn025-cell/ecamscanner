@@ -11,6 +11,7 @@ import { compressPdf } from '../compress';
 import { pdfToImages, zipImages } from '../pdf-to-images';
 import { redactPdf } from '../redact';
 import { deletePdfPages, mergePdfs, reorderPdfPages, rotatePdfPages, splitPdf } from '../generator';
+import { protectPdf, unlockPdf } from '../protect';
 import { pdfToMarkdown } from '@/lib/convert/pdf-to-markdown';
 import { repairPdf } from '../repair';
 import { comparePdfs } from '../compare';
@@ -65,6 +66,8 @@ export const IMPLS: { [K in PdfOpName]: Impl<K> } = {
     report(0.95, 'Membuat ZIP…');
     return { images, downscaledPages, zip: await zipImages(images) };
   },
+  protect: async ({ pdf, options }) => protectPdf(await bytesOf(pdf), options),
+  unlock: async ({ pdf, password }) => unlockPdf(await bytesOf(pdf), password),
   pdfToMarkdown: async ({ pdf, pageMarkers }, report) =>
     pdfToMarkdown(await bytesOf(pdf), { pageMarkers }, (f, l) => report(f, l)),
   repair: async ({ pdf }, report) => repairPdf(await bytesOf(pdf), (f, l) => report(f, l)),

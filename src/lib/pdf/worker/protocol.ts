@@ -10,6 +10,7 @@ import type { PageNumberOptions } from '../page-numbers';
 import type { WatermarkOptions } from '../watermark';
 import type { SignaturePlacement } from '../sign';
 import type { RedactBox, RedactOptions, RedactResult } from '../redact';
+import type { ProtectOptions } from '../protect';
 import type { RepairResult } from '../repair';
 import type { CompareResult } from '../compare';
 import type { EditItem } from '../edit';
@@ -35,6 +36,8 @@ export interface PdfOps {
   redact:      { in: { pdf: PdfInput; boxes: RedactBox[]; options: RedactOptions }; out: RedactResult };
   pdfToImages: { in: { pdf: PdfInput; dpi: number; format: ImageFormat; baseName: string };
                  out: { images: PageImage[]; downscaledPages: number[]; zip: Uint8Array } };
+  protect:     { in: { pdf: PdfInput; options: ProtectOptions };             out: Uint8Array };
+  unlock:      { in: { pdf: PdfInput; password: string };                   out: Uint8Array };
   pdfToMarkdown: { in: { pdf: PdfInput; pageMarkers: boolean };              out: { bytes: Uint8Array; pages: number; chars: number } };
   repair:      { in: { pdf: PdfInput };                                      out: RepairResult };
   compare:     { in: { a: PdfInput; b: PdfInput; nameA: string; nameB: string }; out: CompareResult };

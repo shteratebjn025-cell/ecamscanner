@@ -13,7 +13,7 @@ export type { PDFDocumentProxy };
  * Open a PDF with pdf.js. The bytes are copied because pdf.js transfers the
  * buffer to its worker, which would otherwise detach the caller's array.
  */
-export async function openPdfDocument(bytes: Uint8Array): Promise<PDFDocumentProxy> {
+export async function openPdfDocument(bytes: Uint8Array, password?: string): Promise<PDFDocumentProxy> {
   const pdfjs = await import('pdfjs-dist');
   // URL absolut: di dalam Web Worker, path relatif akan dihitung dari lokasi skrip worker.
   const workerSrc = new URL(WORKER_SRC, self.location.href).href;
@@ -22,7 +22,7 @@ export async function openPdfDocument(bytes: Uint8Array): Promise<PDFDocumentPro
   }
   // Di Web Worker tidak ada `document`: pdf.js butuh pabrik canvas sendiri untuk canvas sementara
   // (mis. saat mengecilkan gambar besar). Tanpa ini render gagal dengan "reading 'createElement'".
-  const params: Parameters<typeof pdfjs.getDocument>[0] = { data: bytes.slice() };
+  const params: Parameters<typeof pdfjs.getDocument>[0] = { data: bytes.slice(), ...(password ? { password } : {}) };
   if (typeof document === 'undefined') (params as Record<string, unknown>).CanvasFactory = OffscreenCanvasFactory;
   return pdfjs.getDocument(params).promise;
 }

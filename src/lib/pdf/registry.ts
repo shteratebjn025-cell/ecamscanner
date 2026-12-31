@@ -7,7 +7,7 @@
  */
 import type { ComponentType, ElementType } from 'react';
 import {
-  ArrowDownUp, Code2, FileCode, GitCompareArrows, SquarePen, TextCursorInput, Wrench, Crop, FileImage, FileOutput, FileSpreadsheet, FileType, Hash, Image as ImageIcon, Merge, Minimize2,
+  ArrowDownUp, Code2, FileCode, GitCompareArrows, Lock, LockOpen, SquarePen, TextCursorInput, Wrench, Crop, FileImage, FileOutput, FileSpreadsheet, FileType, Hash, Image as ImageIcon, Merge, Minimize2,
   PenLine, RotateCcw, ScanText, Scissors, ShieldOff, Stamp, Trash2,
 } from 'lucide-react';
 import type { ToolProps } from '@/components/tools/types';
@@ -75,6 +75,8 @@ export const TOOL_META: ToolMeta[] = [
   { id: 'pdf-to-excel', slug: 'pdf-to-excel', mode: 'local', input: 'pdf',  label: 'PDF ke Excel', short: 'Ambil tabel jadi .xlsx',   desc: 'Ambil tabel dari PDF menjadi file Excel',     icon: FileSpreadsheet, color: 'bg-emerald-50 text-emerald-700', categories: ['convert'], isNew: true },
   { id: 'pdf-to-markdown', slug: 'pdf-to-markdown', mode: 'local', input: 'pdf', label: 'PDF ke Markdown', short: 'Teks PDF jadi .md', desc: 'Ambil teks, judul, daftar, dan tabel PDF menjadi Markdown', icon: FileCode, color: 'bg-slate-100 text-slate-700', categories: ['convert'], isNew: true },
   { id: 'html-to-pdf', slug: 'html-to-pdf', mode: 'local', input: 'html', label: 'HTML ke PDF', short: 'Berkas .html jadi PDF', desc: 'Ubah berkas HTML menjadi PDF (tanpa CSS)', icon: Code2, color: 'bg-orange-50 text-orange-700', categories: ['convert'], isNew: true },
+  { id: 'protect', slug: 'protect', mode: 'local', input: 'pdf', label: 'Lindungi PDF', short: 'Kunci dengan kata sandi', desc: 'Enkripsi PDF dengan kata sandi AES-256', icon: Lock, color: 'bg-gray-100 text-gray-700', categories: ['security'], isNew: true },
+  { id: 'unlock', slug: 'unlock', mode: 'local', input: 'pdf', label: 'Buka Kunci PDF', short: 'Hapus kata sandi PDF', desc: 'Hapus enkripsi dari PDF yang ber-kata sandi', icon: LockOpen, color: 'bg-gray-50 text-gray-600', categories: ['security'], isNew: true },
   { id: 'repair', slug: 'repair', mode: 'local', input: 'pdf', label: 'Perbaiki PDF', short: 'Pulihkan PDF rusak', desc: 'Pulihkan halaman dari PDF yang rusak atau tidak bisa dibuka', icon: Wrench, color: 'bg-stone-100 text-stone-700', categories: ['optimize'], isNew: true },
   { id: 'compare', slug: 'compare', mode: 'local', input: 'pdf', label: 'Bandingkan PDF', short: 'Cari beda dua PDF', desc: 'Bandingkan teks dan tampilan dua PDF, hasilnya laporan PDF', icon: GitCompareArrows, color: 'bg-fuchsia-50 text-fuchsia-700', categories: ['security'], isNew: true },
   { id: 'forms', slug: 'forms', mode: 'local', input: 'pdf', label: 'Isi Formulir PDF', short: 'Isi kolom formulir', desc: 'Isi kolom formulir PDF (teks, centang, pilihan)', icon: TextCursorInput, color: 'bg-emerald-50 text-emerald-700', categories: ['edit'], isNew: true },
@@ -105,6 +107,8 @@ const LOADERS: Record<string, () => Promise<ToolComponent>> = {
   'pdf-to-excel': () => import('@/components/tools/ConvertTools').then((m) => m.PdfToExcelTool),
   'pdf-to-markdown': () => import('@/components/tools/ExtraTools').then((m) => m.PdfToMarkdownTool),
   'html-to-pdf': () => import('@/components/tools/ExtraTools').then((m) => m.HtmlToPdfTool),
+  'protect': () => import('@/components/tools/SecurityTools').then((m) => m.ProtectPdfTool),
+  'unlock': () => import('@/components/tools/SecurityTools').then((m) => m.UnlockPdfTool),
   'repair': () => import('@/components/tools/ExtraTools').then((m) => m.RepairPdfTool),
   'compare': () => import('@/components/tools/ExtraTools').then((m) => m.CompareTool),
   'forms': () => import('@/components/tools/FormsTool').then((m) => m.default),
