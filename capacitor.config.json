@@ -1,0 +1,22 @@
+{
+  "appId": "id.my.ecamscanpdf.app",
+  "appName": "ECamScanner",
+  "webDir": "www",
+  "server": {
+    "url": "https://www.ecamscanpdf.my.id",
+    "cleartext": false,
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 300,
+      "backgroundColor": "#F9FAFB",
+      "showSpinner": false
+    }
+  }
+}

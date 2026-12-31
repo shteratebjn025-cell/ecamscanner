@@ -48,3 +48,14 @@ public/workers/ort/
 # Disalin otomatis oleh `npm run sync:tesseract` (postinstall). Data bahasa di public/tesseract/lang di-commit.
 public/tesseract/core/
 public/tesseract/worker.min.js
+
+# ─── Capacitor Android ───────────────────────────────────────────────────────
+android-capacitor/build/
+android-capacitor/app/build/
+android-capacitor/.gradle/
+android-capacitor/local.properties
+android-capacitor/keystore.properties
+android-capacitor/capacitor-cordova-android-plugins/
+*.apk
+*.aab
+*.idsig
