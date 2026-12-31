@@ -1,24 +1,32 @@
 /*
- * Copyright 2019 Google Inc.
+ * ECamScanner TWA — app module (AGP 8 syntax)
  *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
+ * Build AAB siap upload ke Google Play:
+ *   cd android-twa && ./gradlew bundleRelease
+ * Output: android-twa/app/build/outputs/bundle/release/app-release.aab
  *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Signing release dibaca dari android-twa/keystore.properties (TIDAK di-commit,
+ * sudah masuk .gitignore). Kalau file itu tidak ada, Gradle otomatis memakai
+ * variabel lingkungan TWA_STORE_FILE / TWA_KEY_ALIAS / TWA_STORE_PASSWORD /
+ * TWA_KEY_PASSWORD; jika keduanya kosong, AAB dihasilkan tanpa tanda tangan
+ * (masih bisa di-upload bila Play App Signing aktif).
  */
-
 import groovy.xml.MarkupBuilder
+import groovy.util.IndentPrinter
 
 plugins {
     id 'com.android.application'
 }
+
+// ─── Signing (lokal, tidak masuk git) ─────────────────────────────────────
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+def envStoreFile  = System.getenv('TWA_STORE_FILE')
+def envKeyAlias   = System.getenv('TWA_KEY_ALIAS')
+def hasSigning = keystorePropsFile.exists() || (envStoreFile != null && envKeyAlias != null)
 
 def twaManifest = [
     applicationId: 'id.my.ecamscanpdf.app',
@@ -51,120 +59,94 @@ def twaManifest = [
 ]
 
 android {
-    compileSdkVersion 36
     namespace "id.my.ecamscanpdf.app"
+    compileSdk 36
+
     defaultConfig {
         applicationId "id.my.ecamscanpdf.app"
-        minSdkVersion 24
-        targetSdkVersion 36
+        minSdk 24
+        targetSdk 36
+        // ─── Naikkan keduanya setiap rilis ke Play Store ───────────────────
+        // versionCode harus selalu lebih besar dari rilis sebelumnya (mis. 1 → 2),
+        // versionName bebas (mis. "1.0.0" → "1.1.0").
         versionCode 1
         versionName "1.0.0"
-
         // The name for the application
         resValue "string", "appName", twaManifest.name
-
         // The name for the application on the Android Launcher
         resValue "string", "launcherName", twaManifest.launcherName
-
         // The URL that will be used when launching the TWA from the Android Launcher
         def launchUrl = "https://" + twaManifest.hostName + twaManifest.launchUrl
         resValue "string", "launchUrl", launchUrl
-
-        
-
-        
-            // The URL the Web Manifest for the Progressive Web App that the TWA points to. This
-            // is used by Chrome OS and Meta Quest to open the Web version of the PWA instead of
-            // the TWA, as it will probably give a better user experience for non-mobile devices.
-            resValue "string", "webManifestUrl", 'https://www.ecamscanpdf.my.id/manifest.json'
-        
-
-        
-            // This is used by Meta Quest.
-            resValue "string", "fullScopeUrl", 'https://www.ecamscanpdf.my.id/'
-        
-
-        
-
+        // The URL the Web Manifest for the Progressive Web App that the TWA points to. This
+        // is used by Chrome OS and Meta Quest to open the Web version of the PWA instead of
+        // the TWA, as it will probably give a better user experience for non-mobile devices.
+        resValue "string", "webManifestUrl", 'https://www.ecamscanpdf.my.id/manifest.json'
+        // This is used by Meta Quest.
+        resValue "string", "fullScopeUrl", 'https://www.ecamscanpdf.my.id/'
         // The hostname is used when building the intent-filter, so the TWA is able to
         // handle Intents to open host url of the application.
         resValue "string", "hostName", twaManifest.hostName
-
-        // This attribute sets the status bar color for the TWA. It can be either set here or in
-        // `res/values/colors.xml`. Setting in both places is an error and the app will not
-        // compile. If not set, the status bar color defaults to #FFFFFF - white.
         resValue "color", "colorPrimary", twaManifest.themeColor
-
-        // This attribute sets the dark status bar color for the TWA. It can be either set here or in
-        // `res/values/colors.xml`. Setting in both places is an error and the app will not
-        // compile. If not set, the status bar color defaults to #000000 - white.
         resValue "color", "colorPrimaryDark", twaManifest.themeColorDark
-
-        // This attribute sets the navigation bar color for the TWA. It can be either set here or
-        // in `res/values/colors.xml`. Setting in both places is an error and the app will not
-        // compile. If not set, the navigation bar color defaults to #FFFFFF - white.
         resValue "color", "navigationColor", twaManifest.navigationColor
-
-        // This attribute sets the dark navigation bar color for the TWA. It can be either set here
-        // or in `res/values/colors.xml`. Setting in both places is an error and the app will not
-        // compile. If not set, the navigation bar color defaults to #000000 - black.
         resValue "color", "navigationColorDark", twaManifest.navigationColorDark
-
-        // This attribute sets the navbar divider color for the TWA. It can be either 
-        // set here or in `res/values/colors.xml`. Setting in both places is an error and the app 
-        // will not compile. If not set, the divider color defaults to #00000000 - transparent.
         resValue "color", "navigationDividerColor", twaManifest.navigationDividerColor
-
-        // This attribute sets the dark navbar divider color for the TWA. It can be either 
-        // set here or in `res/values/colors.xml`. Setting in both places is an error and the 
-        //app will not compile. If not set, the divider color defaults to #000000 - black.
         resValue "color", "navigationDividerColorDark", twaManifest.navigationDividerColorDark
-
         // Sets the color for the background used for the splash screen when launching the
         // Trusted Web Activity.
         resValue "color", "backgroundColor", twaManifest.backgroundColor
-
         // Defines a provider authority for the Splash Screen
         resValue "string", "providerAuthority", twaManifest.applicationId + '.fileprovider'
-
-        // The enableNotification resource is used to enable or disable the
-        // TrustedWebActivityService, by changing the android:enabled and android:exported
-        // attributes
         resValue "bool", "enableNotification", twaManifest.enableNotifications.toString()
-
         twaManifest.shortcuts.eachWithIndex { shortcut, index ->
             resValue "string", "shortcut_name_$index", "$shortcut.name"
             resValue "string", "shortcut_short_name_$index", "$shortcut.short_name"
         }
-
-        // The splashScreenFadeOutDuration resource is used to set the duration of fade out animation in milliseconds
-        // to be played when removing splash screen. The default is 0 (no animation).
         resValue "integer", "splashScreenFadeOutDuration", twaManifest.splashScreenFadeOutDuration.toString()
-
         resValue "string", "generatorApp", twaManifest.generatorApp
-
         resValue "string", "fallbackType", twaManifest.fallbackType
-
         resValue "bool", "enableSiteSettingsShortcut", twaManifest.enableSiteSettingsShortcut
         resValue "string", "orientation", twaManifest.orientation
-
-        
     }
+
+    signingConfigs {
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile rootProject.file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            } else if (envStoreFile != null && envKeyAlias != null) {
+                storeFile file(envStoreFile)
+                storePassword System.getenv('TWA_STORE_PASSWORD')
+                keyAlias envKeyAlias
+                keyPassword System.getenv('TWA_KEY_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled true
+            shrinkResources true
+            if (hasSigning) signingConfig signingConfigs.release
         }
     }
+
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
-    lintOptions {
+
+    lint {
+        // Rilis tidak diblokir oleh lint bawaan template TWA.
         checkReleaseBuilds false
+        abortOnError false
     }
 }
 
-task generateShorcutsFile {
+task generateShortcutsFile {
     assert twaManifest.shortcuts.size() < 5, "You can have at most 4 shortcuts."
     twaManifest.shortcuts.eachWithIndex { s, i ->
         assert s.name != null, 'Missing `name` in shortcut #' + i
@@ -172,12 +154,9 @@ task generateShorcutsFile {
         assert s.url != null, 'Missing `icon` in shortcut #' + i
         assert s.icon != null, 'Missing `url` in shortcut #' + i
     }
-
     def shortcutsFile = new File("$projectDir/src/main/res/xml", "shortcuts.xml")
-
     def xmlWriter = new StringWriter()
     def xmlMarkup = new MarkupBuilder(new IndentPrinter(xmlWriter, "    ", true))
-
     xmlMarkup
         .'shortcuts'('xmlns:android': 'http://schemas.android.com/apk/res/android') {
             twaManifest.shortcuts.eachWithIndex { s, i ->
@@ -198,16 +177,8 @@ task generateShorcutsFile {
         }
     shortcutsFile.text = xmlWriter.toString() + '\n'
 }
-
-preBuild.dependsOn(generateShorcutsFile)
-
-repositories {
-    
-}
+preBuild.dependsOn(generateShortcutsFile)
 
 dependencies {
-    implementation fileTree(include: ['*.jar'], dir: 'libs')
-    
-        implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.8.0'
-    
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.8.0'
 }

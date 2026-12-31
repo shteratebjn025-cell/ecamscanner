@@ -19,8 +19,10 @@
      to an Activity by ".MyActivity" instead of the full name. If more Activities are added to the
      application, the package attribute will need to reflect the correct path in order to use
      the abbreviated format. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="id.my.ecamscanpdf.app">
+<!-- Atribut package dihapus: pada AGP 8 identitas aplikasi diambil dari
+     namespace di app/build.gradle. Nama activity relatif tetap terselesaikan
+     ke id.my.ecamscanpdf.app.* -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     
 

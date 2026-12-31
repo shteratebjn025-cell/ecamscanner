@@ -1,8 +1,10 @@
 # Hasil build dan berkas lokal Gradle/Android
+# Panduan build & upload Android ada di PLAY-UPLOAD.md (step-by-step Google Play Console).
 build/
 app/build/
 .gradle/
 local.properties
+keystore.properties
 *.apk
 *.aab
 *.idsig
