@@ -25,11 +25,24 @@ import type { RealtimeDetectionResult, DetectionStatus } from './realtime-scanne
 /** Maximum dimension of the detection proxy (pixels on the longer side). */
 const PROXY_DIM = 400;
 
+/**
+ * Choose the proxy dimension adaptively.
+ * - Low-res source (< 720p): use 320px — avoids over-downscaling that destroys edges.
+ * - Standard (720p–1080p): 400px — good signal-to-noise.
+ * - High-res (> 1080p): 480px — slightly larger proxy captures more edge detail.
+ */
+function adaptiveProxyDim(videoW: number, videoH: number): number {
+  const longSide = Math.max(videoW, videoH);
+  if (longSide <= 720)  return 320;
+  if (longSide <= 1080) return PROXY_DIM;
+  return 480;
+}
+
 /** Minimum confidence to show any overlay at all. */
-const MIN_CONFIDENCE_SHOW = 0.15;
+const MIN_CONFIDENCE_SHOW = 0.10;
 
 /** Minimum confidence to report as 'detecting' (vs 'low-confidence'). */
-const MIN_CONFIDENCE_FOUND = 0.22;
+const MIN_CONFIDENCE_FOUND = 0.17;
 
 // ─── Canny pipeline ───────────────────────────────────────────────────────────
 
@@ -394,6 +407,9 @@ export function detectDocumentFromImageData(
 /**
  * Extract a downscaled proxy ImageData from an HTMLVideoElement.
  * Returns null if the video is not ready.
+ *
+ * Uses an adaptive proxy size: smaller source video → larger relative proxy
+ * so edge detection always works on enough pixels.
  */
 export function captureProxyFrame(
   video: HTMLVideoElement,
@@ -401,7 +417,8 @@ export function captureProxyFrame(
 ): { imageData: ImageData; proxyW: number; proxyH: number } | null {
   if (!video.videoWidth || video.readyState < 2) return null;
 
-  const scale = Math.min(PROXY_DIM / video.videoWidth, PROXY_DIM / video.videoHeight);
+  const dim = adaptiveProxyDim(video.videoWidth, video.videoHeight);
+  const scale = Math.min(dim / video.videoWidth, dim / video.videoHeight);
   const proxyW = Math.round(video.videoWidth * scale);
   const proxyH = Math.round(video.videoHeight * scale);
 

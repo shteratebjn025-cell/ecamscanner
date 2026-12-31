@@ -64,7 +64,7 @@ export const DEFAULT_MODEL_MANIFEST: LocalModelManifest = {
   inputWidth:     256,
   inputHeight:    256,
   normalization:  'zero-to-one',
-  maxInferenceMs: 240,
+  maxInferenceMs: 400,  // raised: low-end Android WASM can be 300-380ms; keep AI active longer
 };
 
 // ─── Mode persistence ─────────────────────────────────────────────────────────

@@ -1063,8 +1063,8 @@ function extractBestQuadFromHoughLines(
 
 // ─── Main detection ───────────────────────────────────────────────────────────
 
-const MIN_CONFIDENCE_SHOW  = 0.18;
-const MIN_CONFIDENCE_FOUND = 0.26;
+const MIN_CONFIDENCE_SHOW  = 0.10;
+const MIN_CONFIDENCE_FOUND = 0.17;
 
 // ─── Debug overlay (temporary) ────────────────────────────────────────────────
 
@@ -1104,8 +1104,12 @@ function buildDebugMask(
   return { width: W, height: H, data: out };
 }
 
-/** Detection runs on a frame no wider than this; keeps fine illustration/text below edge scale. */
-const DETECT_MAX_WIDTH = 360;
+/**
+ * Detection runs on a frame no wider than this.
+ * 480px is wide enough to preserve document edges from a 720p camera,
+ * while still being small enough for fast processing on low-end devices.
+ */
+const DETECT_MAX_WIDTH = 480;
 
 export function detectWithOpenCV(
   imageData: ImageData,

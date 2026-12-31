@@ -81,11 +81,11 @@ export interface StabilityConfig {
 }
 
 export const DEFAULT_STABILITY_CONFIG: StabilityConfig = {
-  minimumStableFrames: 4,
-  maximumCornerDisplacement: 0.025,  // 55px at 1080p — tolerates natural hand tremor
-  minimumConfidence: 0.38,
-  maximumAreaVariation: 0.08,        // slightly looser to handle minor zoom changes
-  stableDurationMs: 600,
+  minimumStableFrames: 3,
+  maximumCornerDisplacement: 0.032,  // looser: tolerates low-end device hand tremor
+  minimumConfidence: 0.26,           // lowered: low-res cameras produce weaker edges
+  maximumAreaVariation: 0.12,        // looser: handles minor zoom / focus hunt
+  stableDurationMs: 500,
 };
 
 export interface StabilityResult {
@@ -180,24 +180,29 @@ export interface CameraConstraintProfile {
 
 export const CAMERA_PROFILES: CameraConstraintProfile[] = [
   {
-    label: '4K',
-    constraints: {
-      facingMode: { ideal: 'environment' },
-      width:  { ideal: 3840, min: 640 },
-      height: { ideal: 2160, min: 480 },
-    },
-  },
-  {
     label: '1080p',
     constraints: {
       facingMode: { ideal: 'environment' },
-      width:  { ideal: 1920 },
-      height: { ideal: 1080 },
+      width:  { ideal: 1920, min: 640 },
+      height: { ideal: 1080, min: 480 },
+      frameRate: { ideal: 30, min: 10 },
+    },
+  },
+  {
+    label: '720p',
+    constraints: {
+      facingMode: { ideal: 'environment' },
+      width:  { ideal: 1280, min: 640 },
+      height: { ideal: 720,  min: 480 },
+      frameRate: { ideal: 30, min: 10 },
     },
   },
   {
     label: 'auto',
-    constraints: { facingMode: { ideal: 'environment' } },
+    constraints: {
+      facingMode: { ideal: 'environment' },
+      frameRate: { ideal: 24, min: 10 },
+    },
   },
   {
     label: 'any',

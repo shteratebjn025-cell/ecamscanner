@@ -60,8 +60,8 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-const MIN_CONFIDENCE_SHOW  = 0.20;
-const MIN_CONFIDENCE_FOUND = 0.32;
+const MIN_CONFIDENCE_SHOW  = 0.10;
+const MIN_CONFIDENCE_FOUND = 0.17;
 
 export class OnnxDetectorBackend implements DocumentDetectorBackend {
   readonly kind = 'onnx' as const;

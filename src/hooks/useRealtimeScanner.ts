@@ -131,9 +131,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     autoCaptureConfig,
     stabilityConfig,
     detectionIntervalMs = 200,
-  } = options;
-
-  // ─── State ────────────────────────────────────────────────────────────────
+  } = options;  // ─── State ────────────────────────────────────────────────────────────────
   const [viewState,       setViewState]       = useState<'loading' | 'active' | 'error'>('loading');
   const [scanState,       setScanState]       = useState<AutoScanState>('initializing');
   const [detectionStatus, setDetectionStatus] = useState<DetectionStatus>('not-found');
@@ -240,6 +238,9 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
           const qual = analyzeQuality(imageData);
 
           // 3. Detection (worker or main thread)
+          // Re-read the proxy canvas into a fresh ImageData that will be transferred
+          // to the worker. We must NOT transfer the same buffer we just used for
+          // quality analysis because ImageData.data.buffer is detached after transfer.
           let detResult;
           try {
             const ctx2 = proxyCanvasRef.current.getContext('2d', { willReadFrequently: true });

@@ -297,8 +297,8 @@ self.addEventListener('message', async (event: MessageEvent<ScanWorkerIncoming>)
 
 // ─── Pure-JS Warmup Fallback Pipeline ─────────────────────────────────────────
 
-const MIN_CONFIDENCE_SHOW  = 0.16;
-const MIN_CONFIDENCE_FOUND = 0.24;
+const MIN_CONFIDENCE_SHOW  = 0.10;
+const MIN_CONFIDENCE_FOUND = 0.17;
 
 function runFallbackDetection(
   imageData: ImageData,

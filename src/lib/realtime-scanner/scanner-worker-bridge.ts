@@ -32,7 +32,7 @@ interface PendingJob {
   timer:   ReturnType<typeof setTimeout>;
 }
 
-const JOB_TIMEOUT_MS = 800; // If the worker doesn't respond in 800ms, fall back to main thread
+const JOB_TIMEOUT_MS = 1500; // Low-end Android can take 1-1.2s while OpenCV is loading
 let jobCounter = 0;
 
 export class ScannerWorkerBridge {
@@ -131,15 +131,41 @@ export class ScannerWorkerBridge {
 
     const jobId = `job_${++jobCounter}`;
 
-    return new Promise<RealtimeDetectionResult>((resolve, reject) => {
+    // Keep a copy of the ImageData BEFORE transferring the buffer to the worker.
+    // If the worker times out, the original buffer is detached and the main-thread
+    // fallback would receive an empty ImageData. We store width/height+a snapshot
+    // of the pixel buffer so the fallback can reconstruct a valid ImageData.
+    const fallbackWidth  = imageData.width;
+    const fallbackHeight = imageData.height;
+    // Slice (copy) so we still own the data after postMessage transfers the original
+    const fallbackData   = imageData.data.slice(0);
+
+    return new Promise<RealtimeDetectionResult>((resolve) => {
       const timer = setTimeout(() => {
-        // Timed out — fall back synchronously
+        // Timed out — rebuild ImageData from our copy and fall back synchronously
         this.pending.delete(jobId);
-        const fallback = this.runSmoothedFallback(imageData, originalWidth, originalHeight);
-        resolve(fallback);
+        const copy = new ImageData(
+          new Uint8ClampedArray(fallbackData),
+          fallbackWidth,
+          fallbackHeight,
+        );
+        resolve(this.runSmoothedFallback(copy, originalWidth, originalHeight));
       }, JOB_TIMEOUT_MS);
 
-      this.pending.set(jobId, { resolve, reject, timer });
+      this.pending.set(jobId, {
+        resolve,
+        reject: (err) => {
+          clearTimeout(timer);
+          this.pending.delete(jobId);
+          const copy = new ImageData(
+            new Uint8ClampedArray(fallbackData),
+            fallbackWidth,
+            fallbackHeight,
+          );
+          resolve(this.runSmoothedFallback(copy, originalWidth, originalHeight));
+        },
+        timer,
+      });
 
       const msg: ScanWorkerIncoming = {
         type: 'DETECT',
@@ -156,7 +182,12 @@ export class ScannerWorkerBridge {
         // If transfer fails (e.g. buffer already detached), use main-thread fallback
         clearTimeout(timer);
         this.pending.delete(jobId);
-        resolve(this.runSmoothedFallback(imageData, originalWidth, originalHeight));
+        const copy = new ImageData(
+          new Uint8ClampedArray(fallbackData),
+          fallbackWidth,
+          fallbackHeight,
+        );
+        resolve(this.runSmoothedFallback(copy, originalWidth, originalHeight));
       }
     });
   }
