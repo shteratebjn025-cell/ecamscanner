@@ -56,7 +56,7 @@ export default function RiwayatPage() {
                 {g.items.map((doc) => (
                   <Link
                     key={doc.id}
-                    href={`/documents?q=${encodeURIComponent(doc.name)}`}
+                    href={`/documents?doc=${encodeURIComponent(doc.id)}`}
                     className="lift flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-3 shadow-sm"
                   >
                     {doc.thumbnail ? (

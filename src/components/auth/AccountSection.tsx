@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Building2, Check, LogOut, Plus, UserMinus, UserPlus, UserRound } from 'lucide-react';
 import Button from '@/components/ui/Button';
+import ConfirmModal from '@/components/ui/ConfirmModal';
 import { useAuth } from './AuthProvider';
 import GoogleButton from './GoogleButton';
 import {
@@ -28,6 +29,7 @@ export default function AccountSection() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<OrgMember | null>(null);
 
   const activeId = activeOrg?.id ?? null;
   const canManage = activeOrg?.role === 'owner' || activeOrg?.role === 'admin';
@@ -82,15 +84,15 @@ export default function AccountSection() {
     }, 'Anggota ditambahkan.');
   };
 
-  const onRemove = (m: OrgMember) => {
+  const executeRemove = (m: OrgMember) => {
     if (!activeId) return;
     const self = m.userId === user?.id;
-    if (!window.confirm(self ? 'Keluar dari organisasi ini?' : `Hapus ${m.email ?? 'anggota'} dari organisasi?`)) return;
     void run(async () => {
       await removeMember(activeId, m.userId);
       if (self) await refreshOrgs();
       else await loadMembers();
     });
+    setPendingRemove(null);
   };
 
   return (
@@ -197,7 +199,7 @@ export default function AccountSection() {
                       {canRemove && (
                         <button
                           type="button"
-                          onClick={() => onRemove(m)}
+                          onClick={() => setPendingRemove(m)}
                           disabled={busy}
                           aria-label={m.userId === user.id ? 'Keluar dari organisasi' : `Hapus ${m.email ?? 'anggota'}`}
                           className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
@@ -237,6 +239,24 @@ export default function AccountSection() {
             </p>
           )}
         </div>
+      )}
+
+      {/* Konfirmasi hapus / keluar anggota */}
+      {pendingRemove && (
+        <ConfirmModal
+          open
+          title={pendingRemove.userId === user?.id ? 'Keluar dari Organisasi' : 'Hapus Anggota'}
+          message={
+            pendingRemove.userId === user?.id
+              ? 'Anda akan keluar dari organisasi ini. Anda harus diundang ulang untuk bergabung kembali.'
+              : `Hapus ${pendingRemove.email ?? 'anggota ini'} dari organisasi? Mereka tidak akan bisa mengakses workspace ini.`
+          }
+          confirmLabel={pendingRemove.userId === user?.id ? 'Ya, Keluar' : 'Ya, Hapus'}
+          cancelLabel="Batal"
+          variant="danger"
+          onConfirm={() => executeRemove(pendingRemove)}
+          onCancel={() => setPendingRemove(null)}
+        />
       )}
     </div>
   );

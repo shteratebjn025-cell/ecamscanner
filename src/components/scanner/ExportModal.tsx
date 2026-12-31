@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useMemo } from 'react';
-import { FileText, Image, Download, X, Check, FileType2 } from 'lucide-react';
+import { FileText, Image as ImageIcon, Download, X, Check, FileType2 } from 'lucide-react';
 import type { ScannedPage, PageSize, Orientation } from '@/types';
 import { generateDocumentName } from '@/lib/utils/date';
 import { generatePdf, downloadPdf, downloadJpg, downloadPng, downloadTxt, type OcrLayerSkipReason } from '@/lib/pdf/generator';
@@ -255,13 +255,11 @@ export default function ExportModal({
             {/* JPG per page */}
             {pages.length === 1 ? (
               <div className="grid grid-cols-2 gap-2">
-                {/* eslint-disable-next-line jsx-a11y/alt-text */}
                 <Button variant="outline" size="md" className="w-full" onClick={() => handleJpgExport(pages[0], 0)}>
-                  <Image size={16} /> JPG
+                  <ImageIcon size={16} /> JPG
                 </Button>
-                {/* eslint-disable-next-line jsx-a11y/alt-text */}
                 <Button variant="outline" size="md" className="w-full" onClick={() => handlePngExport(pages[0], 0)}>
-                  <Image size={16} /> PNG
+                  <ImageIcon size={16} /> PNG
                 </Button>
               </div>
             ) : (
@@ -298,7 +296,7 @@ export default function ExportModal({
           </div>
 
           <Button variant="ghost" size="md" className="w-full text-gray-500" onClick={onClose}>
-            <X size={16} /> Lanjutkan Scan
+            <X size={16} /> Tutup
           </Button>
         </div>
       )}

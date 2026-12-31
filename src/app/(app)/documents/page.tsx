@@ -8,6 +8,7 @@ import Link from 'next/link';
 import AppShell from '@/components/layout/AppShell';
 import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
+import ConfirmModal from '@/components/ui/ConfirmModal';
 import LoadingSpinner from '@/components/ui/LoadingSpinner';
 import ExportModal from '@/components/scanner/ExportModal';
 import { getAllDocumentsEverywhere, deleteDocument, renameDocument } from '@/lib/storage/documents';
@@ -26,6 +27,8 @@ export default function DocumentsPage() {
   const [renaming, setRenaming]   = useState<DocumentRecord | null>(null);
   const [newName, setNewName]     = useState('');
   const [renameLoading, setRenameLoading] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const pendingDeleteDoc = docs.find((d) => d.id === pendingDeleteId);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   async function load() {
@@ -33,25 +36,38 @@ export default function DocumentsPage() {
     try {
       const all = await getAllDocumentsEverywhere();
       setDocs(all);
+      return all;
     } finally {
       setLoading(false);
     }
   }
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load(); }, []);
-  // Pencarian dari kotak cari global: /documents?q=kata
+  useEffect(() => { void load(); }, []);
+
+  // Parameter URL: ?q=<kata> (pencarian global) dan ?doc=<id> (buka langsung dari Riwayat).
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get('q');
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('q');
     if (q) setSearch(q);
+    const docId = params.get('doc');
+    if (!docId) return;
+    void (async () => {
+      const all = await getAllDocumentsEverywhere();
+      const doc = all.find((d) => d.id === docId);
+      if (doc) setSelected(doc);
+      window.history.replaceState(null, '', '/documents');
+    })();
   }, []);
   /* eslint-enable react-hooks/set-state-in-effect */
-
-  async function handleDelete(id: string) {
-    if (!confirm('Hapus dokumen ini secara permanen?')) return;
+  async function executeDelete(id: string) {
     await deleteDocument(id);
     setDocs(prev => prev.filter(d => d.id !== id));
     if (selected?.id === id) setSelected(null);
+    setPendingDeleteId(null);
+  }
+
+  function requestDelete(id: string) {
+    setPendingDeleteId(id);
   }
 
   async function handleRenameConfirm() {
@@ -207,7 +223,7 @@ export default function DocumentsPage() {
                   </button>
                   <div className="w-px bg-gray-100" />
                   <button
-                    onClick={() => handleDelete(doc.id)}
+                    onClick={() => requestDelete(doc.id)}
                     className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs text-red-500 font-medium hover:bg-red-50 transition-colors"
                   >
                     <Trash2 size={14} /> Hapus
@@ -219,6 +235,18 @@ export default function DocumentsPage() {
         )}
       </div>
 
+      {/* Confirm delete modal */}
+      <ConfirmModal
+        open={!!pendingDeleteId}
+        title="Hapus Dokumen"
+        message={`Hapus "${pendingDeleteDoc?.name ?? 'dokumen ini'}" secara permanen? Tindakan ini tidak dapat diurungkan.`}
+        confirmLabel="Ya, Hapus"
+        cancelLabel="Batal"
+        variant="danger"
+        onConfirm={() => pendingDeleteId && void executeDelete(pendingDeleteId)}
+        onCancel={() => setPendingDeleteId(null)}
+      />
+
       {/* Rename modal */}
       <Modal open={!!renaming} onClose={() => setRenaming(null)} title="Ganti Nama Dokumen">
         {renaming && (
@@ -227,13 +255,13 @@ export default function DocumentsPage() {
               type="text"
               value={newName}
               onChange={e => setNewName(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') handleRenameConfirm(); }}
+              onKeyDown={e => { if (e.key === 'Enter') void handleRenameConfirm(); }}
               autoFocus
               className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="Nama dokumen..."
             />
             <div className="flex gap-2">
-              <Button variant="primary" size="md" className="flex-1" onClick={handleRenameConfirm} loading={renameLoading}>
+              <Button variant="primary" size="md" className="flex-1" onClick={() => void handleRenameConfirm()} loading={renameLoading}>
                 <Check size={15} /> Simpan
               </Button>
               <Button variant="ghost" size="md" className="flex-1" onClick={() => setRenaming(null)}>
@@ -277,7 +305,7 @@ export default function DocumentsPage() {
             <Button variant="primary" size="lg" className="w-full" onClick={() => setExporting(true)}>
               <Download size={18} /> Ekspor Dokumen
             </Button>
-            <Button variant="danger" size="md" className="w-full" onClick={() => handleDelete(selected.id)}>
+            <Button variant="danger" size="md" className="w-full" onClick={() => requestDelete(selected.id)}>
               <Trash2 size={16} /> Hapus Dokumen
             </Button>
           </div>

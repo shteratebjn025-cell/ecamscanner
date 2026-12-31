@@ -26,15 +26,17 @@ export default function SetupPage() {
 
         <div className="card">
           <span className="tag">Langkah 1</span>
-          <h2>Download &amp; Install Sertifikat</h2>
+          <h2>Siapkan Sertifikat HTTPS Lokal</h2>
           <p style={{fontSize:14, color:'#6b7280', marginBottom:14, lineHeight:1.6}}>
             Sertifikat ini diperlukan agar HP mempercayai koneksi HTTPS lokal dari Mac Anda.
+            File sertifikat <strong>dibuat manual di komputer developer</strong> — tidak disertakan
+            dalam repo agar kunci privat tidak bocor.
           </p>
-          <a className="btn" href="/rootCA.crt" download="ECamScanner-CA.crt">
-            ⬇️ Download Sertifikat CA
-          </a>
           <div className="note">
-            Setelah download, buka file tersebut dan ikuti instruksi di langkah 2.
+            <strong>Cara membuat:</strong> Jalankan <code>mkcert -install &amp;&amp; mkcert &lt;IP-Mac-Anda&gt;</code>
+            di terminal Mac, lalu salin file <code>rootCA.crt</code> dari direktori
+            <code> $(mkcert -CAROOT)</code> ke folder <code>public/</code> proyek.
+            Setelah itu muat ulang halaman ini untuk mengunduhnya.
           </div>
         </div>
 
@@ -67,7 +69,6 @@ export default function SetupPage() {
         <div className="card">
           <span className="tag">Langkah 3</span>
           <h2>Buka Aplikasi</h2>
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
           <a className="btn2" href="/app">
             🔙 Kembali ke ECamScanner
           </a>

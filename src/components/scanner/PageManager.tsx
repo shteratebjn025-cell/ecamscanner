@@ -1,9 +1,28 @@
 'use client';
 import { useState } from 'react';
-import { Plus, Trash2, Edit2, GripVertical, Download, FileText, ChevronLeft, Copy, CheckSquare, Square, Layers } from 'lucide-react';
+import {
+  Plus, Trash2, Edit2, Download, FileText, ChevronLeft,
+  Copy, CheckSquare, Square, Layers, GripVertical,
+} from 'lucide-react';
+import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  useSortable,
+  rectSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import type { ScannedPage, FilterId, EnhancementSettings } from '@/types';
 import { defaultEnhancementSettings } from '@/types';
 import Button from '@/components/ui/Button';
+import ConfirmModal from '@/components/ui/ConfirmModal';
 import { cn } from '@/lib/utils/cn';
 import { FILTER_LABELS } from '@/constants';
 
@@ -19,6 +38,133 @@ interface PageManagerProps {
   onBack: () => void;
 }
 
+// ─── Sortable page card ───────────────────────────────────────────────────────
+
+interface SortablePageCardProps {
+  page: ScannedPage;
+  index: number;
+  batchMode: boolean;
+  selected: Set<number>;
+  onToggleSelect: (idx: number) => void;
+  onEdit: (idx: number) => void;
+  onDuplicate: (idx: number) => void;
+  onRequestDelete: (idx: number) => void;
+}
+
+function SortablePageCard({
+  page, index, batchMode, selected,
+  onToggleSelect, onEdit, onDuplicate, onRequestDelete,
+}: SortablePageCardProps) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: page.id });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={cn(
+        'bg-white rounded-xl border-2 overflow-hidden shadow-sm transition-all touch-auto',
+        isDragging ? 'opacity-50 scale-95 shadow-lg z-50' : '',
+        batchMode && selected.has(index) ? 'border-teal-400 shadow-teal-100' : 'border-gray-100',
+      )}
+    >
+      {/* Thumbnail */}
+      <div
+        className="relative aspect-[3/4] bg-gray-100"
+        onClick={batchMode ? () => onToggleSelect(index) : undefined}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={page.processedDataUrl}
+          alt={`Halaman ${index + 1}`}
+          className="w-full h-full object-cover"
+          draggable={false}
+        />
+
+        {/* Page number badge */}
+        <div className="absolute top-2 left-2 bg-black/60 text-white text-xs font-medium px-1.5 py-0.5 rounded-md">
+          {index + 1}
+        </div>
+
+        {/* Filter badge */}
+        <div className="absolute bottom-2 left-2 bg-black/50 text-white/80 text-[9px] px-1.5 py-0.5 rounded">
+          {FILTER_LABELS[page.filter] ?? page.filter}
+        </div>
+
+        {/* OCR badge */}
+        {page.ocrStatus === 'done' && (
+          <div className="absolute bottom-2 right-2 bg-green-500/80 text-white text-[9px] px-1.5 py-0.5 rounded">
+            OCR ✓
+          </div>
+        )}
+
+        {/* Drag handle (aktif di luar mode batch) atau indikator pilihan */}
+        <div className="absolute top-2 right-2">
+          {batchMode ? (
+            selected.has(index)
+              ? <CheckSquare size={18} className="text-teal-400 drop-shadow" />
+              : <Square size={18} className="text-white/70 drop-shadow" />
+          ) : (
+            <button
+              ref={setActivatorNodeRef}
+              {...attributes}
+              {...listeners}
+              type="button"
+              aria-label={`Pindahkan halaman ${index + 1}`}
+              title="Seret untuk mengurutkan ulang"
+              className="flex h-7 w-7 items-center justify-center rounded-lg bg-black/50 text-white/80 backdrop-blur-sm active:bg-black/70"
+              style={{ touchAction: 'none' }}
+            >
+              <GripVertical size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Actions — hidden in batch mode */}
+      {!batchMode && (
+        <div className="flex items-center justify-between p-1.5 gap-1">
+          <button
+            onClick={() => onEdit(index)}
+            className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs text-blue-600 hover:bg-blue-50 transition-colors font-medium"
+          >
+            <Edit2 size={12} />
+            Edit
+          </button>
+          <button
+            onClick={() => onDuplicate(index)}
+            className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs text-gray-500 hover:bg-gray-100 transition-colors"
+            title="Duplikat"
+          >
+            <Copy size={12} />
+          </button>
+          <button
+            onClick={() => onRequestDelete(index)}
+            className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs text-red-500 hover:bg-red-50 transition-colors"
+            title="Hapus"
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Main component ───────────────────────────────────────────────────────────
+
 export default function PageManager({
   pages,
   onAddPage,
@@ -30,11 +176,29 @@ export default function PageManager({
   onFinish,
   onBack,
 }: PageManagerProps) {
-  const [draggingIdx, setDraggingIdx]   = useState<number | null>(null);
-  const [overIdx, setOverIdx]           = useState<number | null>(null);
   const [selected, setSelected]         = useState<Set<number>>(new Set());
   const [batchMode, setBatchMode]       = useState(false);
   const [showBatchMenu, setShowBatchMenu] = useState(false);
+  const [pendingDeleteIdx, setPendingDeleteIdx] = useState<number | null>(null);
+
+  // dnd-kit sensors: PointerSensor covers mouse + touch on modern browsers.
+  // TouchSensor is added explicitly with a small delay to distinguish tap from scroll.
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 8 },
+    }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 200, tolerance: 8 },
+    }),
+  );
+
+  function handleDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const fromIdx = pages.findIndex((p) => p.id === active.id);
+    const toIdx   = pages.findIndex((p) => p.id === over.id);
+    if (fromIdx !== -1 && toIdx !== -1) onReorderPage(fromIdx, toIdx);
+  }
 
   function toggleSelect(idx: number) {
     setSelected(prev => {
@@ -61,15 +225,12 @@ export default function PageManager({
     clearSelection();
   }
 
-  function handleDragStart(idx: number) { setDraggingIdx(idx); }
-  function handleDragOver(e: React.DragEvent, idx: number) { e.preventDefault(); setOverIdx(idx); }
-  function handleDrop(idx: number) {
-    if (draggingIdx === null || draggingIdx === idx) return;
-    onReorderPage(draggingIdx, idx);
-    setDraggingIdx(null);
-    setOverIdx(null);
+  function confirmDelete() {
+    if (pendingDeleteIdx !== null) onDeletePage(pendingDeleteIdx);
+    setPendingDeleteIdx(null);
   }
-  function handleDragEnd() { setDraggingIdx(null); setOverIdx(null); }
+
+  const pageIds = pages.map((p) => p.id);
 
   return (
     <div className="fixed inset-0 bg-gray-50 z-50 flex flex-col">
@@ -151,92 +312,29 @@ export default function PageManager({
             <p className="text-gray-400 text-xs mt-1">Tambahkan halaman dengan tombol di bawah</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3">
-            {pages.map((page, idx) => (
-              <div
-                key={page.id}
-                draggable={!batchMode}
-                onDragStart={() => handleDragStart(idx)}
-                onDragOver={(e) => handleDragOver(e, idx)}
-                onDrop={() => handleDrop(idx)}
-                onDragEnd={handleDragEnd}
-                className={cn(
-                  'bg-white rounded-xl border-2 overflow-hidden shadow-sm transition-all',
-                  draggingIdx === idx ? 'opacity-50 scale-95' : '',
-                  overIdx === idx && draggingIdx !== idx ? 'border-blue-400 shadow-blue-200' : 'border-gray-100',
-                  batchMode && selected.has(idx) && 'border-teal-400 shadow-teal-100',
-                )}
-              >
-                {/* Thumbnail */}
-                <div
-                  className="relative aspect-[3/4] bg-gray-100"
-                  onClick={batchMode ? () => toggleSelect(idx) : undefined}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={page.processedDataUrl}
-                    alt={`Halaman ${idx + 1}`}
-                    className="w-full h-full object-cover"
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragEnd={handleDragEnd}
+          >
+            <SortableContext items={pageIds} strategy={rectSortingStrategy}>
+              <div className="grid grid-cols-2 gap-3">
+                {pages.map((page, idx) => (
+                  <SortablePageCard
+                    key={page.id}
+                    page={page}
+                    index={idx}
+                    batchMode={batchMode}
+                    selected={selected}
+                    onToggleSelect={toggleSelect}
+                    onEdit={onEditPage}
+                    onDuplicate={onDuplicatePage}
+                    onRequestDelete={setPendingDeleteIdx}
                   />
-
-                  {/* Page number badge */}
-                  <div className="absolute top-2 left-2 bg-black/60 text-white text-xs font-medium px-1.5 py-0.5 rounded-md">
-                    {idx + 1}
-                  </div>
-
-                  {/* Filter badge */}
-                  <div className="absolute bottom-2 left-2 bg-black/50 text-white/80 text-[9px] px-1.5 py-0.5 rounded">
-                    {FILTER_LABELS[page.filter] ?? page.filter}
-                  </div>
-
-                  {/* OCR badge */}
-                  {page.ocrStatus === 'done' && (
-                    <div className="absolute bottom-2 right-2 bg-green-500/80 text-white text-[9px] px-1.5 py-0.5 rounded">
-                      OCR ✓
-                    </div>
-                  )}
-
-                  {/* Drag handle or select checkbox */}
-                  <div className="absolute top-2 right-2">
-                    {batchMode ? (
-                      selected.has(idx)
-                        ? <CheckSquare size={18} className="text-teal-400 drop-shadow" />
-                        : <Square size={18} className="text-white/70 drop-shadow" />
-                    ) : (
-                      <GripVertical size={16} className="text-white/70" />
-                    )}
-                  </div>
-                </div>
-
-                {/* Actions — hidden in batch mode */}
-                {!batchMode && (
-                  <div className="flex items-center justify-between p-1.5 gap-1">
-                    <button
-                      onClick={() => onEditPage(idx)}
-                      className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs text-blue-600 hover:bg-blue-50 transition-colors font-medium"
-                    >
-                      <Edit2 size={12} />
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => onDuplicatePage(idx)}
-                      className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs text-gray-500 hover:bg-gray-100 transition-colors"
-                      title="Duplikat"
-                    >
-                      <Copy size={12} />
-                    </button>
-                    <button
-                      onClick={() => onDeletePage(idx)}
-                      className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs text-red-500 hover:bg-red-50 transition-colors"
-                      title="Hapus"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                )}
+                ))}
               </div>
-            ))}
-          </div>
+            </SortableContext>
+          </DndContext>
         )}
       </div>
 
@@ -265,6 +363,18 @@ export default function PageManager({
           </>
         )}
       </div>
+
+      {/* Confirm delete halaman */}
+      <ConfirmModal
+        open={pendingDeleteIdx !== null}
+        title="Hapus Halaman"
+        message={`Hapus halaman ${pendingDeleteIdx !== null ? pendingDeleteIdx + 1 : ''}? Tindakan ini tidak dapat diurungkan.`}
+        confirmLabel="Ya, Hapus"
+        cancelLabel="Batal"
+        variant="danger"
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeleteIdx(null)}
+      />
     </div>
   );
 }

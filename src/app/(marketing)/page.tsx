@@ -129,8 +129,8 @@ export default function LandingPage() {
                 </div>
               </Reveal>
 
-              <Reveal immediate delay={200} className="lg:col-span-6" id="demo-interaktif">
-                <div className="relative mx-auto max-w-[440px] scroll-mt-28">
+              <Reveal immediate delay={200} className="lg:col-span-6">
+                <div id="demo-interaktif" className="relative mx-auto max-w-[440px] scroll-mt-28">
                   <div className="animate-float absolute -left-8 top-12 z-20 hidden items-center gap-2.5 rounded-2xl border border-slate-100 bg-white/95 px-3.5 py-2 shadow-soft backdrop-blur sm:flex">
                     <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"><CheckIcon className="h-4 w-4" /></span>
                     <div>

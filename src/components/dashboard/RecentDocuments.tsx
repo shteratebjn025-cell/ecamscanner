@@ -1,4 +1,5 @@
 'use client';
+import { useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, FileText, ScanLine, Trash2 } from 'lucide-react';
 import type { CSSProperties } from 'react';
@@ -6,6 +7,7 @@ import type { DocumentRecord } from '@/types';
 import { estimateDocumentBytes } from '@/lib/documents/size';
 import { formatRelative } from '@/lib/utils/date';
 import { formatBytes } from '@/lib/utils/format';
+import ConfirmModal from '@/components/ui/ConfirmModal';
 
 interface RecentDocumentsProps {
   docs: DocumentRecord[];
@@ -16,9 +18,17 @@ interface RecentDocumentsProps {
 }
 
 export default function RecentDocuments({ docs, loading, onReopen, onDelete, onScan }: RecentDocumentsProps) {
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const pendingDoc = docs.find((d) => d.id === pendingDeleteId);
+
   function handleDelete(id: string, e: React.MouseEvent) {
     e.stopPropagation();
-    if (confirm('Hapus dokumen ini?')) onDelete(id);
+    setPendingDeleteId(id);
+  }
+
+  function confirmDelete() {
+    if (pendingDeleteId) onDelete(pendingDeleteId);
+    setPendingDeleteId(null);
   }
 
   return (
@@ -89,6 +99,17 @@ export default function RecentDocuments({ docs, loading, onReopen, onDelete, onS
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        open={!!pendingDeleteId}
+        title="Hapus Dokumen"
+        message={`Hapus "${pendingDoc?.name ?? 'dokumen ini'}"? Tindakan ini tidak dapat diurungkan.`}
+        confirmLabel="Ya, Hapus"
+        cancelLabel="Batal"
+        variant="danger"
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeleteId(null)}
+      />
     </section>
   );
 }

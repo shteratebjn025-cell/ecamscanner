@@ -17,6 +17,7 @@ import Link from 'next/link';
 import AppShell from '@/components/layout/AppShell';
 import AccountSection from '@/components/auth/AccountSection';
 import Button from '@/components/ui/Button';
+import ConfirmModal from '@/components/ui/ConfirmModal';
 import {
   getAllDocumentsEverywhere,
   deleteDocument,
@@ -38,6 +39,7 @@ export default function SettingsPage() {
   const [storage, setStorage]     = useState<{ used: number; quota: number } | null>(null);
   const [clearing, setClearing]   = useState(false);
   const [cleared, setCleared]     = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
 
   // Hybrid Document Detection state
   const [detectionMode, setModeState]       = useState<DetectionMode>('hybrid');
@@ -100,7 +102,6 @@ export default function SettingsPage() {
   }
 
   async function handleClearAll() {
-    if (!confirm('Hapus semua dokumen tersimpan? Tindakan ini tidak dapat diurungkan.')) return;
     setClearing(true);
     try {
       const docs = await getAllDocumentsEverywhere();
@@ -422,7 +423,7 @@ export default function SettingsPage() {
               ) : (
                 <Button
                   variant="danger" size="sm"
-                  onClick={handleClearAll}
+                  onClick={() => setConfirmClear(true)}
                   loading={clearing}
                   disabled={docCount === 0}
                   className="w-full"
@@ -471,6 +472,17 @@ export default function SettingsPage() {
           <p className="text-xs text-gray-400">Free · No Watermark · No Registration Required</p>
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmClear}
+        title="Hapus Semua Dokumen"
+        message={`Hapus semua ${docCount} dokumen tersimpan secara permanen? Tindakan ini tidak dapat diurungkan.`}
+        confirmLabel="Ya, Hapus Semua"
+        cancelLabel="Batal"
+        variant="danger"
+        onConfirm={() => { setConfirmClear(false); void handleClearAll(); }}
+        onCancel={() => setConfirmClear(false)}
+      />
     </AppShell>
   );
 }

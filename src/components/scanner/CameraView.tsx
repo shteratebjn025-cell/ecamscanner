@@ -249,17 +249,19 @@ export default function CameraView({
                 {autoCaptureEnabled ? 'Auto' : 'Manual'}
               </button>
 
-              {/* Debug toggle (temporary) */}
-              <button
-                onClick={actions.toggleDebug}
-                className={`p-2.5 rounded-full backdrop-blur-sm ${
-                  debugEnabled ? 'bg-fuchsia-500/80 text-white' : 'bg-black/50 text-white/60'
-                }`}
-                aria-label={debugEnabled ? 'Sembunyikan debug tepi' : 'Tampilkan debug tepi'}
-                aria-pressed={debugEnabled}
-              >
-                <Bug size={18} />
-              </button>
+              {/* Debug toggle — development only */}
+              {process.env.NODE_ENV !== 'production' && (
+                <button
+                  onClick={actions.toggleDebug}
+                  className={`p-2.5 rounded-full backdrop-blur-sm ${
+                    debugEnabled ? 'bg-fuchsia-500/80 text-white' : 'bg-black/50 text-white/60'
+                  }`}
+                  aria-label={debugEnabled ? 'Sembunyikan debug tepi' : 'Tampilkan debug tepi'}
+                  aria-pressed={debugEnabled}
+                >
+                  <Bug size={18} />
+                </button>
+              )}
               {flashAvailable && (
                 <button
                   onClick={actions.toggleFlash}
@@ -389,7 +391,8 @@ export default function CameraView({
                 <button
                   onClick={() => {
                     actions.resetAutoCapture();
-                    actions.openCamera(state.flashOn ? 'environment' : 'environment');
+                    // Buka ulang kamera dengan facing mode yang sama (default: 'environment').
+                    actions.openCamera();
                   }}
                   className="mt-1 text-teal-400 text-sm font-medium underline underline-offset-2"
                 >
