@@ -115,6 +115,8 @@ export interface OpenCameraResult {
  */
 export async function openCamera(
   facingMode: 'environment' | 'user' = 'environment',
+  /** Try a 4K stream first. Only for Mode Foto: no realtime loop reads these frames. */
+  preferHighRes = false,
 ): Promise<OpenCameraResult> {
   if (!isCameraSupported()) {
     throw {
@@ -127,7 +129,10 @@ export async function openCamera(
   }
 
   // Build profiles with the requested facingMode substituted in
-  const profiles: CameraConstraintProfile[] = CAMERA_PROFILES.map(p => ({
+  const baseProfiles: CameraConstraintProfile[] = preferHighRes
+    ? [{ label: '4k', constraints: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30, min: 10 } } }, ...CAMERA_PROFILES]
+    : CAMERA_PROFILES;
+  const profiles: CameraConstraintProfile[] = baseProfiles.map(p => ({
     label: p.label,
     constraints: {
       ...p.constraints,

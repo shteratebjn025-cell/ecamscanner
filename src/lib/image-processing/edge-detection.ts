@@ -241,7 +241,16 @@ function findQuadCandidates(
   const bbox = boundingQuad(edges, W, H);
   if (bbox) results.push(quadToCandidate(bbox, edges, gray, W, H));
 
-  return results;
+  // The photo's own border (or vignette at the frame edge) produces edge pixels
+  // all around the image, which scored as a near-full-frame "document" with ~0.9
+  // confidence. A quad with 3+ corners hugging the frame is the frame, not paper.
+  return results.filter((c) => !hugsFrame(c.corners, W, H));
+}
+
+function hugsFrame(pts: Point[], W: number, H: number): boolean {
+  const m = Math.max(3, Math.min(W, H) * 0.02);
+  const nearEdge = (p: Point) => p.x <= m || p.y <= m || p.x >= W - 1 - m || p.y >= H - 1 - m;
+  return pts.filter(nearEdge).length >= 3;
 }
 
 function quadToCandidate(

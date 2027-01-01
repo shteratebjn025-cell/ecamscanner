@@ -98,7 +98,7 @@ export function useManualCamera(options: ManualCameraOptions): {
 
     let result: OpenCameraResult;
     try {
-      result = await openCamera(facing);
+      result = await openCamera(facing, true);
     } catch (err) {
       if (unmountedRef.current) return;
       const camErr = err as CameraError;

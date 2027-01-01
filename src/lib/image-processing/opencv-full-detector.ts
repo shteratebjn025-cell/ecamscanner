@@ -97,7 +97,7 @@ function waitForCv(resolve: (v: boolean) => void, attempts = 0) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const maybeCv = (window as any).cv;
   if (!maybeCv) {
-    if (attempts > 120) {
+    if (attempts > 300) {
       mainLoadState = 'failed';
       resolve(false);
       return;
@@ -121,7 +121,7 @@ function waitForCv(resolve: (v: boolean) => void, attempts = 0) {
 
   const timer = setTimeout(() => {
     if (mainLoadState !== 'ready') finish(false);
-  }, 15_000);
+  }, 45_000);
 
   if (typeof maybeCv.then === 'function') {
     try {
@@ -595,8 +595,8 @@ function collectCandidatesFromMap(
   }
 }
 
-function runOpenCVDetection(img: HTMLImageElement): DetectionResult {
-  const maxDim = Math.max(DETECTION_MAX_DIM, 560);
+function runOpenCVDetection(img: HTMLImageElement, maxDimOverride?: number): DetectionResult {
+  const maxDim = maxDimOverride ?? Math.max(DETECTION_MAX_DIM, 560);
   const scale  = Math.min(maxDim / img.naturalWidth, maxDim / img.naturalHeight, 1);
   const W = Math.max(32, Math.round(img.naturalWidth  * scale));
   const H = Math.max(32, Math.round(img.naturalHeight * scale));
