@@ -11,7 +11,7 @@
 
 import type { Point, CropRegion } from '@/types';
 import { MAX_OUTPUT_PIXELS } from '@/constants';
-import { isOpenCVReadyMainThread } from './opencv-full-detector';
+import { isOpenCVReadyMainThread, loadOpenCVMainThread } from './opencv-full-detector';
 
 // ─── 3×3 matrix math (row-major) ─────────────────────────────────────────────
 
@@ -249,6 +249,11 @@ export async function warpPerspective(
   outputW: number,
   outputH: number,
 ): Promise<string> {
+  // OpenCV's warp is fast and exact. Give a still-loading OpenCV up to 8 s so the
+  // slow full-resolution CPU warp (~5 s for 5.6 MP on a low-end CPU) stays a last resort.
+  if (!isOpenCVReadyMainThread()) {
+    await Promise.race([loadOpenCVMainThread(), new Promise((r) => setTimeout(r, 8000))]);
+  }
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
@@ -304,13 +309,13 @@ export async function warpPerspective(
         }
 
         // ── Path 2: CPU inverse-map (accurate) or affine-split (fast) ────────
-        const pixels = outputW * outputH;
         let resultDataUrl: string;
 
-        if (pixels > 4_000_000) {
-          // Large output: affine split (fast; acceptable for modest angles)
-          resultDataUrl = affineTriangleFallback(img, srcPts, outputW, outputH);
-        } else {
+        // The two-triangle affine split is not a perspective transform: text lines
+        // bend along the diagonal. It was used for outputs above 4 MP, which is the
+        // normal case for Mode Foto photos when OpenCV is not ready yet. Use the true
+        // homography at every size (outputs are already capped at MAX_OUTPUT_PIXELS).
+        {
           // Full homography: inverse mapping with bilinear interpolation
           // Handles extreme angles correctly, e.g. document photographed at 45°
           const srcData = srcCtx.getImageData(0, 0, iw, ih);

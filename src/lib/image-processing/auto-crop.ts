@@ -8,6 +8,7 @@ import type { CropRegion } from '@/types';
 import { OnnxDetectorBackend } from '@/lib/realtime-scanner/onnx-detector';
 import { detectDocumentOpenCV } from './opencv-full-detector';
 import { detectEdgesFull, defaultCropRegion } from './edge-detection';
+import { refineCropRegion } from './corner-refine';
 
 /** Sisi terpanjang gambar yang dikirim ke model. Model sendiri me-resize ke 256px. */
 const ONNX_PROXY_LONG_SIDE = 640;
@@ -71,19 +72,19 @@ export async function autoDetectCropDetailed(dataUrl: string): Promise<AutoCropD
   const h = img.naturalHeight;
 
   const onnx = await detectWithOnnx(img);
-  if (onnx) return { crop: onnx, confidence: 1, source: 'onnx' };
+  if (onnx) return { crop: await refineCropRegion(dataUrl, onnx), confidence: 1, source: 'onnx' };
 
   const ocv = await detectDocumentOpenCV(dataUrl);
   if (ocv && ocv.status !== 'not-found' && ocv.selected && ocv.selected.confidence >= MIN_OPENCV_CONFIDENCE) {
     const [topLeft, topRight, bottomRight, bottomLeft] = ocv.selected.corners;
-    return { crop: { topLeft, topRight, bottomRight, bottomLeft }, confidence: ocv.selected.confidence, source: 'opencv' };
+    return { crop: await refineCropRegion(dataUrl, { topLeft, topRight, bottomRight, bottomLeft }), confidence: ocv.selected.confidence, source: 'opencv' };
   }
 
   const full = await detectEdgesFull(dataUrl);
   if (full.status !== 'not-found' && full.selected) {
     const [topLeft, topRight, bottomRight, bottomLeft] = full.selected.corners;
     return {
-      crop:       { topLeft, topRight, bottomRight, bottomLeft },
+      crop:       await refineCropRegion(dataUrl, { topLeft, topRight, bottomRight, bottomLeft }),
       confidence: full.selected.confidence,
       source:     'js-edges',
     };

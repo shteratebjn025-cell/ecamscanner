@@ -7,6 +7,7 @@ import { detectEdgesFull } from '@/lib/image-processing/edge-detection';
 import { autoDetectCropDetailed } from '@/lib/image-processing/auto-crop';
 import { detectDocumentOpenCV } from '@/lib/image-processing/opencv-full-detector';
 import { renderPageFromOriginal } from '@/lib/image-processing/page-renderer';
+import { refineCropRegion } from '@/lib/image-processing/corner-refine';
 import { saveDocumentEverywhere } from '@/lib/storage/documents';
 import { generateDocumentName } from '@/lib/utils/date';
 import { isAutoCropEnabled } from '@/lib/settings/auto-crop';
@@ -163,6 +164,9 @@ export function useScanner() {
           finalCrop = detectedCrop;
           cropConfidence = detectedConfidence ?? 0;
         }
+        // Snap each side onto the real paper edge at higher resolution. Skipped for
+        // the 5% default rectangle (confidence 0) — there is no edge to snap to.
+        if (cropConfidence > 0) finalCrop = await refineCropRegion(dataUrl, finalCrop);
       } else {
         // Tanpa crop realtime (upload galeri / snap manual): ONNX -> OpenCV -> tepi JS -> area penuh
         const detailed = await autoDetectCropDetailed(dataUrl);
