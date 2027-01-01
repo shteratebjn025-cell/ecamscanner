@@ -4,6 +4,8 @@ import { Camera, Upload, FileText, X } from 'lucide-react';
 import AppShell from '@/components/layout/AppShell';
 import DashboardHome from '@/components/dashboard/DashboardHome';
 import CameraView from '@/components/scanner/CameraView';
+import ManualCameraView from '@/components/scanner/ManualCameraView';
+import { getCameraMode, setCameraMode, type CameraMode } from '@/lib/settings/camera-mode';
 import CropEditor from '@/components/scanner/CropEditor';
 import AutoCropOverlay from '@/components/scanner/AutoCropOverlay';
 import ImageEditor from '@/components/scanner/ImageEditor';
@@ -21,6 +23,9 @@ import type { DocumentRecord, OcrLayer, OcrStatus } from '@/types';
 
 export default function ScannerApp() {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // Read once on the client; the camera step is never server-rendered.
+  const [cameraMode, setCameraModeState] = useState<CameraMode>(() => getCameraMode());
+  const chooseCameraMode = (mode: CameraMode) => { setCameraMode(mode); setCameraModeState(mode); };
   const {
     state,
     setStep,
@@ -167,15 +172,28 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <CameraView
-          onCapture={(dataUrl, detectedCrop, detectedConfidence) =>
-            handleImageAcquired(dataUrl, detectedCrop, detectedConfidence)}
-          onClose={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
-          onGalleryFallback={() => {
-            setStep('dashboard');
-            setTimeout(() => fileInputRef.current?.click(), 100);
-          }}
-        />
+        {cameraMode === 'manual' ? (
+          <ManualCameraView
+            onCapture={(dataUrl) => handleImageAcquired(dataUrl, null)}
+            onClose={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
+            onGalleryFallback={() => {
+              setStep('dashboard');
+              setTimeout(() => fileInputRef.current?.click(), 100);
+            }}
+            onSwitchToAuto={() => chooseCameraMode('auto')}
+          />
+        ) : (
+          <CameraView
+            onCapture={(dataUrl, detectedCrop, detectedConfidence) =>
+              handleImageAcquired(dataUrl, detectedCrop, detectedConfidence)}
+            onClose={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
+            onGalleryFallback={() => {
+              setStep('dashboard');
+              setTimeout(() => fileInputRef.current?.click(), 100);
+            }}
+            onSwitchToManual={() => chooseCameraMode('manual')}
+          />
+        )}
       </>
     );
   }

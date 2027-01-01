@@ -33,6 +33,8 @@ interface CameraViewProps {
   onCapture:         (dataUrl: string, detectedCrop: CropRegion | null, detectedConfidence?: number) => void;
   onClose:           () => void;
   onGalleryFallback: () => void;
+  /** Switch to Mode Foto (no realtime loop; detect after the shutter). */
+  onSwitchToManual?: () => void;
 }
 
 // ─── Status label helper ──────────────────────────────────────────────────────
@@ -73,6 +75,7 @@ export default function CameraView({
   onCapture,
   onClose,
   onGalleryFallback,
+  onSwitchToManual,
 }: CameraViewProps) {
   const videoRef   = useRef<HTMLVideoElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -235,6 +238,15 @@ export default function CameraView({
             </div>
 
             <div className="flex items-center gap-2 py-3">
+              {onSwitchToManual && (
+                <button
+                  onClick={() => { actions.closeCamera(); onSwitchToManual(); }}
+                  className="px-3 py-1.5 rounded-full text-xs font-medium bg-black/50 text-white/80 backdrop-blur-sm"
+                  aria-label="Beralih ke Mode Foto"
+                >
+                  Mode Foto
+                </button>
+              )}
               {/* Auto capture toggle */}
               <button
                 onClick={() => actions.toggleAutoCapture(!autoCaptureEnabled)}
