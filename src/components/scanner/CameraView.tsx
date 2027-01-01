@@ -28,7 +28,6 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner';
 import type { CropRegion } from '@/types';
 import { useRealtimeScanner } from '@/hooks/useRealtimeScanner';
 import { preloadOpenCV } from '@/lib/image-processing/opencv-full-detector';
-import { recommendedDetectionInterval } from '@/lib/settings/camera-mode';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -98,8 +97,6 @@ export default function CameraView({
     debugRef,
     onCapture: (dataUrl, crop, confidence) => onCapture(dataUrl, crop, confidence),
     onError:   (err) => console.warn('[CameraView] camera error', err),
-    continuousMode: true,
-    detectionIntervalMs: recommendedDetectionInterval(),
   });
 
   const {

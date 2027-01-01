@@ -57,13 +57,6 @@ export interface RealtimeScannerOptions {
   stabilityConfig?:  Partial<StabilityConfig>;
   /** Detection sampling interval in ms. Default 200 (low-end adaptive). */
   detectionIntervalMs?: number;
-  /**
-   * Continuous scan mode (CamScanner-style):
-   * After each capture completes, the scanner automatically resets and
-   * continues searching for the next document without closing the camera.
-   * Default: true.
-   */
-  continuousMode?: boolean;
 }
 
 export interface RealtimeScannerState {
@@ -142,7 +135,6 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     autoCaptureConfig,
     stabilityConfig,
     detectionIntervalMs = 200,
-    continuousMode = true,
   } = options;  // ─── State ────────────────────────────────────────────────────────────────
   const [viewState,       setViewState]       = useState<'loading' | 'active' | 'error'>('loading');
   const [scanState,       setScanState]       = useState<AutoScanState>('initializing');
@@ -195,8 +187,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   // Pages captured so far (shown on camera button badge in continuous mode).
   const [capturedCount, setCapturedCount] = useState(0);
   const capturedCountRef = useRef(0);
-  // Continuous mode ref (readable in RAF loop).
-  const continuousModeRef = useRef(continuousMode);
+
 
   // ─── Worker init (once) ───────────────────────────────────────────────────
   useEffect(() => {
@@ -275,8 +266,8 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
           // Adaptive interval: if detection was slow, back off to reduce jank.
           // Clamp between base interval and 500ms.
           const jobMs = performance.now() - detectStart;
-          if (jobMs > effectiveInterval * 1.5) {
-            adaptiveIntervalRef.current = Math.min(500, adaptiveIntervalRef.current + 50);
+          if (jobMs > effectiveInterval * 2.5) {
+            adaptiveIntervalRef.current = Math.min(350, adaptiveIntervalRef.current + 25);
           } else if (jobMs < effectiveInterval * 0.6 && adaptiveIntervalRef.current > detectionIntervalMs) {
             adaptiveIntervalRef.current = Math.max(detectionIntervalMs, adaptiveIntervalRef.current - 25);
           }
@@ -423,29 +414,9 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       // Increment the per-session page counter
       capturedCountRef.current += 1;
       setCapturedCount(capturedCountRef.current);
+      // Stay in 'processing' after capture. ScannerApp leaves the camera step as soon as
+      // detection finishes; resuming detection here would auto-capture the same page again.
       onCapture(result.dataUrl, result.cropRegion, lastConfidenceRef.current);
-
-      // Continuous mode: auto-resume scanning after a short delay.
-      // The caller (ScannerApp) handles processing concurrently; we don't
-      // block the camera UI — just reset so the user can scan the next page.
-      if (continuousModeRef.current) {
-        setTimeout(() => {
-          if (unmountedRef.current) return;
-          captureInFlight.current = false;
-          stabilityRef.current.reset();
-          captureCtrlRef.current.reset();
-          workerBridgeRef.current.reset();
-          resetOverlaySmoothing();
-          smoothedCornersRef.current = null;
-          lastCornersRef.current = null;
-          noDetectFrames.current = 0;
-          lastConfidenceRef.current = 0;
-          lastDetectRef.current = 0;
-          setScanState('searching');
-          setDetectionStatus('not-found');
-          setCorners(null);
-        }, 1200); // short pause after capture before resuming detection
-      }
     } catch (err) {
       console.error('[RealtimeScanner] Capture failed:', err);
       captureInFlight.current = false;

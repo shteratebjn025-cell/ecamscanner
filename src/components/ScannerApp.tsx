@@ -317,7 +317,6 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <div className="step-enter-fade">
           <AutoCropOverlay
             imageDataUrl={state.currentImage}
             crop={state.currentCrop}
@@ -325,7 +324,6 @@ export default function ScannerApp() {
             onAutoConfirm={handleCropConfirmed}
             onManualAdjust={() => setStep('crop')}
           />
-        </div>
       </>
     );
   }
@@ -335,14 +333,12 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <div className="step-enter">
           <CropEditor
             imageDataUrl={state.currentImage}
             initialCrop={state.currentCrop}
             onConfirm={handleCropConfirmed}
             onBack={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
           />
-        </div>
       </>
     );
   }
@@ -353,7 +349,6 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <div className="step-enter">
           <ImageEditor
             page={state.pendingPage}
             pageIndex={isEditing ? state.editingIndex! : state.pages.length}
@@ -361,7 +356,6 @@ export default function ScannerApp() {
             onSave={handlePageSaved}
             onBack={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
           />
-        </div>
       </>
     );
   }
