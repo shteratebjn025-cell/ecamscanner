@@ -327,7 +327,7 @@ function estimateIlluminationPureJS(
   return out;
 }
 
-function separableMaxDilate(src: Float32Array, w: number, h: number, r: number): Float32Array {
+export function separableMaxDilate(src: Float32Array, w: number, h: number, r: number): Float32Array {
   const tmp = new Float32Array(w * h);
   const dst = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
@@ -354,7 +354,7 @@ function separableMaxDilate(src: Float32Array, w: number, h: number, r: number):
   return dst;
 }
 
-function gaussianApproxGray(src: Float32Array, w: number, h: number, r: number): Float32Array {
+export function gaussianApproxGray(src: Float32Array, w: number, h: number, r: number): Float32Array {
   const pass1 = fastBoxBlurGray(src,   w, h, r);
   const pass2 = fastBoxBlurGray(pass1, w, h, r);
   return fastBoxBlurGray(pass2, w, h, r);

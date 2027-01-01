@@ -13,6 +13,8 @@ import type { FilterId, EnhancementSettings } from '@/types';
 import {
   applyEnhancement,
   divisionIlluminationNormalize,
+  separableMaxDilate,
+  gaussianApproxGray,
 } from './enhancement';
 import { FILTER_THUMB_DIM } from '@/constants';
 
@@ -157,18 +159,16 @@ function presetOmnisFix(src: ImageData, w: number, h: number): ImageData {
 //   4. Edge-preserving sharpening keeps colored & black text razor sharp.
 
 function presetMagicColor(src: ImageData, w: number, h: number): ImageData {
-  // 1. Division normalization (removes shadows & warm light casts)
-  let imageData = divisionIlluminationNormalize(src, {
-    strength:    1.0,
-    whiteKnee:   228,
-    kernelScale: 1.0,
-    maxGain:     3.8,
-  });
+  // 1. Lighting + white balance correction that keeps printed colours.
+  //    The previous per-channel division treated large coloured areas (sky,
+  //    medals, borders) as "background" and divided them out to white.
+  let imageData = colorPreservingNormalize(src, w, h);
 
-  imageData = autoLevels(imageData, 0.003);
-  imageData = applyDocumentToneCurve(imageData, 34, 240);
+  // 2. Black point only, same LUT for every channel (per-channel levels shift hue).
+  imageData = luminanceBlackPoint(imageData, 0.003);
+  imageData = applyDocumentToneCurve(imageData, 18, 244);
 
-  // 2. Content-aware paper whitening vs ink/stamp vibrance boost
+  // 3. Paper → clean white, coloured content → moderate vibrance
   const data = new Uint8ClampedArray(imageData.data);
   for (let i = 0; i < data.length; i += 4) {
     const r = data[i], g = data[i + 1], b = data[i + 2];
@@ -177,24 +177,127 @@ function presetMagicColor(src: ImageData, w: number, h: number): ImageData {
     const sat = mx === 0 ? 0 : (mx - mn) / mx;
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
 
-    if (lum >= 228 && sat < 0.085) {
-      // Paper background pixel: strip residual chroma noise & push smoothly to pure white
-      const whitePull = Math.min(1, (lum - 228) / 22);
-      const neutral = Math.round(lum + (255 - lum) * whitePull * 0.75);
+    if (lum >= 226 && sat < 0.09) {
+      const whitePull = Math.min(1, (lum - 226) / 20);
+      const neutral = lum + (255 - lum) * whitePull * 0.8;
       data[i    ] = clamp255(Math.round(r + (neutral - r) * 0.85));
       data[i + 1] = clamp255(Math.round(g + (neutral - g) * 0.85));
       data[i + 2] = clamp255(Math.round(b + (neutral - b) * 0.85));
-    } else if (sat >= 0.04) {
-      // Colored ink, stamp, highlighter, or graphic: bell-shaped vibrance boost
-      // Peaks on mid-saturation colors (0.15..0.55), tapers near 1.0 to avoid clipping
-      const vibranceGain = 0.58 * (1 - sat * 0.55);
+    } else if (sat >= 0.06) {
+      const vibranceGain = 0.32 * (1 - sat * 0.6);
       data[i    ] = clamp255(Math.round(lum + (1 + vibranceGain) * (r - lum)));
       data[i + 1] = clamp255(Math.round(lum + (1 + vibranceGain) * (g - lum)));
       data[i + 2] = clamp255(Math.round(lum + (1 + vibranceGain) * (b - lum)));
     }
   }
 
-  return unsharpMask(mkImageData(data, w, h), w, h, 1.3, 1.0);
+  return unsharpMask(mkImageData(data, w, h), w, h, 1.1, 1.0);
+}
+
+/**
+ * Lighting correction for colourful pages.
+ *
+ * - Shading map from luminance only, using a wide max filter (~6% of the page)
+ *   so the estimate follows the nearest paper, not a large coloured area.
+ * - One global white-balance gain per channel, measured on paper pixels, so a
+ *   warm/cool cast is removed without changing the colours of the print.
+ */
+function colorPreservingNormalize(src: ImageData, w: number, h: number): ImageData {
+  const data = src.data;
+
+  // Max-pooled luminance proxy (~256 px) — erases ink and thin lines
+  const step = Math.max(1, Math.floor(Math.max(w, h) / 256));
+  const sw = Math.max(4, Math.ceil(w / step));
+  const sh = Math.max(4, Math.ceil(h / step));
+  const small = new Float32Array(sw * sh);
+  for (let sy = 0; sy < sh; sy++) {
+    const y1 = Math.min(h, (sy + 1) * step);
+    for (let sx = 0; sx < sw; sx++) {
+      const x1 = Math.min(w, (sx + 1) * step);
+      let mx = 0;
+      for (let y = sy * step; y < y1; y++) {
+        for (let x = sx * step; x < x1; x++) {
+          const k = (y * w + x) * 4;
+          const l = 0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2];
+          if (l > mx) mx = l;
+        }
+      }
+      small[sy * sw + sx] = mx;
+    }
+  }
+  // Wide radius: lighting changes slowly across a page, but printed colour areas
+  // can be large. A small radius mistakes a big coloured area for dim paper.
+  const minS = Math.min(sw, sh);
+  const dil = separableMaxDilate(small, sw, sh, Math.max(3, Math.round(minS * 0.2)));
+  const bg = gaussianApproxGray(dil, sw, sh, Math.max(3, Math.round(minS * 0.12)));
+
+  const bgAt = (x: number, y: number): number => {
+    const gx = Math.min(sw - 1, x / step);
+    const gy = Math.min(sh - 1, y / step);
+    const x0 = Math.floor(gx), y0 = Math.floor(gy);
+    const x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1);
+    const fx = gx - x0, fy = gy - y0;
+    return (bg[y0 * sw + x0] * (1 - fx) + bg[y0 * sw + x1] * fx) * (1 - fy)
+         + (bg[y1 * sw + x0] * (1 - fx) + bg[y1 * sw + x1] * fx) * fy;
+  };
+
+  // Global white balance from paper-like pixels (bright relative to local bg, low chroma)
+  let sr = 0, sg = 0, sb = 0, n = 0, samples = 0;
+  for (let y = 0; y < h; y += 4) {
+    for (let x = 0; x < w; x += 4) {
+      samples++;
+      const k = (y * w + x) * 4;
+      const r = data[k], g = data[k + 1], b = data[k + 2];
+      // Paper under warm/cool light can reach ~0.25 saturation, so the chroma gate
+      // is loose; brightness relative to the local background does the real filtering.
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      if (mx === 0 || (mx - mn) / mx > 0.3) continue;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (l < 0.92 * bgAt(x, y)) continue;
+      sr += r; sg += g; sb += b; n++;
+    }
+  }
+  let wbR = 1, wbG = 1, wbB = 1;
+  if (n > samples * 0.02) {
+    const ar = sr / n, ag = sg / n, ab = sb / n;
+    const al = 0.299 * ar + 0.587 * ag + 0.114 * ab;
+    const c = (v: number) => Math.max(0.78, Math.min(1.3, al / Math.max(1, v)));
+    wbR = c(ar); wbG = c(ag); wbB = c(ab);
+  }
+
+  const out = new Uint8ClampedArray(data.length);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = (y * w + x) * 4;
+      const gain = Math.min(2.2, 248 / Math.max(48, bgAt(x, y)));
+      out[k    ] = clamp255(Math.round(data[k    ] * wbR * gain));
+      out[k + 1] = clamp255(Math.round(data[k + 1] * wbG * gain));
+      out[k + 2] = clamp255(Math.round(data[k + 2] * wbB * gain));
+      out[k + 3] = data[k + 3];
+    }
+  }
+  return mkImageData(out, w, h);
+}
+
+/** Stretch the darkest `clipFraction` of luminance to black; one LUT for all channels. */
+function luminanceBlackPoint(src: ImageData, clipFraction: number): ImageData {
+  const d = src.data;
+  const hist = new Int32Array(256);
+  for (let i = 0; i < d.length; i += 4) {
+    hist[Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2])]++;
+  }
+  const clip = Math.floor((d.length / 4) * clipFraction);
+  let lo = 0;
+  for (let v = 0, c = 0; v < 256; v++) { c += hist[v]; if (c > clip) { lo = v; break; } }
+  lo = Math.min(lo, 60);
+  if (lo <= 0) return src;
+  const lut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) lut[v] = clamp255(Math.round(((v - lo) / (255 - lo)) * 255));
+  const out = new Uint8ClampedArray(d.length);
+  for (let i = 0; i < d.length; i += 4) {
+    out[i] = lut[d[i]]; out[i + 1] = lut[d[i + 1]]; out[i + 2] = lut[d[i + 2]]; out[i + 3] = d[i + 3];
+  }
+  return mkImageData(out, src.width, src.height);
 }
 
 // ─── Grayscale ────────────────────────────────────────────────────────────────

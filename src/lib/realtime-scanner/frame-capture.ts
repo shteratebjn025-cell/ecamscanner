@@ -91,3 +91,109 @@ function defaultRegion(w: number, h: number): CropRegion {
  * scaling step (e.g. when the capture canvas was drawn at a different size).
  */
 export { scaleCropRegion };
+
+// ─── Still photo capture (ImageCapture API) ───────────────────────────────────
+
+/** Longest side of the still photo we keep. 3264 ≈ 8 MP at 4:3. */
+const STILL_MAX_DIM = 3264;
+const STILL_TIMEOUT_MS = 4000;
+
+interface ImageCaptureLike {
+  takePhoto(settings?: { imageWidth?: number; imageHeight?: number }): Promise<Blob>;
+  getPhotoCapabilities?(): Promise<{ imageWidth?: { max?: number } }>;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timeout')), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+
+/**
+ * Capture the best available frame.
+ *
+ * On browsers with the ImageCapture API (Chrome on Android) this takes a real
+ * still photo from the camera sensor, which is usually 2–4× the pixel count of
+ * the video stream and far sharper, like a native scanner app. The realtime
+ * corners (video coordinates) are mapped onto the photo assuming the video is a
+ * centred crop of the sensor image. useScanner re-detects corners at full
+ * resolution afterwards, so a small mapping error is corrected there.
+ *
+ * Safari/iOS has no ImageCapture: this falls back to the video frame.
+ */
+export async function captureBestFrame(
+  video: HTMLVideoElement,
+  stream: MediaStream | null,
+  detectedRegion: CropRegion | null,
+): Promise<CaptureResult> {
+  const fallback = () => captureFullResolutionFrame(video, detectedRegion);
+
+  const track = stream?.getVideoTracks()[0];
+  const IC = (typeof window !== 'undefined'
+    ? (window as unknown as { ImageCapture?: new (t: MediaStreamTrack) => ImageCaptureLike }).ImageCapture
+    : undefined);
+  if (!track || track.readyState !== 'live' || !IC) return fallback();
+
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return fallback();
+
+  try {
+    const ic = new IC(track);
+    let settings: { imageWidth?: number } | undefined;
+    try {
+      const caps: { imageWidth?: { max?: number } } =
+        await withTimeout(ic.getPhotoCapabilities?.() ?? Promise.resolve({}), 1500);
+      const maxW = caps?.imageWidth?.max;
+      if (maxW) settings = { imageWidth: Math.min(maxW, 4032) };
+    } catch { /* use default photo size */ }
+
+    const blob = await withTimeout(ic.takePhoto(settings), STILL_TIMEOUT_MS);
+    const bmp = await createImageBitmap(blob);
+    let pw = bmp.width;
+    let ph = bmp.height;
+
+    // Orientation mismatch (e.g. sensor landscape vs portrait preview): the
+    // mapping below would be wrong, so keep the video frame instead.
+    if ((pw >= ph) !== (vw >= vh) || pw * ph <= vw * vh) {
+      bmp.close();
+      return fallback();
+    }
+
+    const down = Math.min(1, STILL_MAX_DIM / Math.max(pw, ph));
+    pw = Math.round(pw * down);
+    ph = Math.round(ph * down);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = pw;
+    canvas.height = ph;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) { bmp.close(); return fallback(); }
+    ctx.drawImage(bmp, 0, 0, pw, ph);
+    bmp.close();
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+
+    // Video = centred crop of the photo, scaled by s.
+    const s = Math.min(pw / vw, ph / vh);
+    const ox = (pw - vw * s) / 2;
+    const oy = (ph - vh * s) / 2;
+    const map = (p: { x: number; y: number }) => ({ x: p.x * s + ox, y: p.y * s + oy });
+
+    let cropRegion: CropRegion;
+    if (detectedRegion && validateQuadrilateral(detectedRegion, vw, vh)) {
+      cropRegion = clampRegion({
+        topLeft:     map(detectedRegion.topLeft),
+        topRight:    map(detectedRegion.topRight),
+        bottomRight: map(detectedRegion.bottomRight),
+        bottomLeft:  map(detectedRegion.bottomLeft),
+      }, pw, ph);
+    } else {
+      cropRegion = defaultRegion(pw, ph);
+    }
+    return { dataUrl, cropRegion, width: pw, height: ph };
+  } catch (err) {
+    console.warn('[frame-capture] still capture failed, using video frame:', err);
+    return fallback();
+  }
+}
