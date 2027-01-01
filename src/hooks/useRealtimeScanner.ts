@@ -36,7 +36,7 @@ import { validateQuadrilateral } from '@/lib/realtime-scanner/quadrilateral-vali
 import { StabilityDetector } from '@/lib/realtime-scanner/stability-detector';
 import { analyzeQuality } from '@/lib/realtime-scanner/image-quality-analyzer';
 import { AutoCaptureController } from '@/lib/realtime-scanner/auto-capture-controller';
-import { captureBestFrame } from '@/lib/realtime-scanner/frame-capture';
+import { captureFullResolutionFrame } from '@/lib/realtime-scanner/frame-capture';
 import { drawOverlay, syncCanvasSize, resetOverlaySmoothing } from '@/lib/realtime-scanner/camera-overlay';
 import { ScannerWorkerBridge } from '@/lib/realtime-scanner/scanner-worker-bridge';
 
@@ -349,7 +349,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
             captureInFlight.current = true;
             flashFrameRef.current = true;
             setTimeout(() => {
-              if (!unmountedRef.current) void executeCapture(video, lastCornersRef.current);
+              if (!unmountedRef.current) executeCapture(video, lastCornersRef.current);
             }, 80);
           }
 
@@ -379,13 +379,12 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   }, [detectionIntervalMs]);
 
   // ─── Capture execution ─────────────────────────────────────────────────────
-  const executeCapture = useCallback(async (
+  const executeCapture = useCallback((
     video: HTMLVideoElement,
     region: CropRegion | null,
   ) => {
     try {
-      const result = await captureBestFrame(video, streamRef.current, region);
-      if (unmountedRef.current) return;
+      const result = captureFullResolutionFrame(video, region);
       captureCtrlRef.current.onCaptureDispatched();
       setScanState('processing');
       onCapture(result.dataUrl, result.cropRegion, lastConfidenceRef.current);
@@ -503,7 +502,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     if (!video || captureInFlight.current) return;
     captureInFlight.current = true;
     cancelAnimationFrame(rafRef.current);
-    void executeCapture(video, lastCornersRef.current);
+    executeCapture(video, lastCornersRef.current);
   }, [videoRef, executeCapture]);
 
   const switchCamera = useCallback(async () => {

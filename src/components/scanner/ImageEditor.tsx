@@ -72,6 +72,30 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
     renderRevision.current++;
   }, []);
 
+  // "Sebelum" = the same cropped + straightened page without any filter, so the
+  // comparison shows only what the filter changed (not the whole camera frame).
+  // Rendered once per crop/rotation, after a short idle delay to avoid competing
+  // with the main render on slow devices.
+  const [before, setBefore] = useState<{ key: string; url: string } | null>(null);
+  const beforeKey = `${current.originalDataUrl.length}|${JSON.stringify(current.cropRegion)}|${current.rotation}`;
+  // A result rendered for an older crop/rotation is ignored until the new one is ready.
+  const beforeUrl = before?.key === beforeKey ? before.url : null;
+  useEffect(() => {
+    let cancelled = false;
+    const t = setTimeout(() => {
+      renderPageFromOriginal({
+        originalDataUrl: current.originalDataUrl,
+        cropRegion: current.cropRegion,
+        rotation: current.rotation,
+        filter: 'original',
+        enhancementSettings: defaultEnhancementSettings(),
+      }).then((r) => { if (!cancelled) setBefore({ key: beforeKey, url: r.processedDataUrl }); })
+        .catch(() => { /* keep showing the filtered page */ });
+    }, 600);
+    return () => { cancelled = true; clearTimeout(t); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [beforeKey]);
+
   // Debounce sliders, but mark the render pending immediately so Save cannot
   // commit settings with an old thumbnail.
   const scheduleApply = useCallback((updated: ScannedPage) => {
@@ -208,7 +232,7 @@ export default function ImageEditor({ page, pageIndex, totalPages, onSave, onBac
 
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={showBefore ? current.originalDataUrl : current.processedDataUrl}
+          src={showBefore && beforeUrl ? beforeUrl : current.processedDataUrl}
           alt={`Halaman ${pageIndex + 1}`}
           className="max-w-full max-h-full object-contain rounded-lg shadow-xl transition-opacity"
           style={{ boxShadow: '0 0 40px rgba(0,0,0,0.5)' }}

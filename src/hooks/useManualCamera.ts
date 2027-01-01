@@ -24,7 +24,7 @@ import {
   classifyError,
 } from '@/lib/realtime-scanner/camera-manager';
 import type { CameraError, OpenCameraResult } from '@/lib/realtime-scanner/camera-manager';
-import { captureBestFrame } from '@/lib/realtime-scanner/frame-capture';
+import { captureFullResolutionFrame } from '@/lib/realtime-scanner/frame-capture';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -49,7 +49,7 @@ export interface ManualCameraState {
 export interface ManualCameraActions {
   openCamera:     (facing?: 'environment' | 'user') => Promise<void>;
   closeCamera:    () => void;
-  triggerCapture: () => Promise<void>;
+  triggerCapture: () => void;
   switchCamera:   () => Promise<void>;
   toggleFlash:    () => Promise<void>;
 }
@@ -159,7 +159,7 @@ export function useManualCamera(options: ManualCameraOptions): {
   }, []);
 
   // ─── Capture ────────────────────────────────────────────────────────────────
-  const triggerCapture = useCallback(async () => {
+  const triggerCapture = useCallback(() => {
     const video = videoRef.current;
     if (!video || captureInFlight.current) return;
 
@@ -167,10 +167,8 @@ export function useManualCamera(options: ManualCameraOptions): {
     setCapturing(true);
 
     try {
-      // Foto still resolusi penuh bila didukung (Chrome Android), tanpa crop —
-      // useScanner menjalankan deteksi sudut satu kali setelahnya.
-      const result = await captureBestFrame(video, streamRef.current, null);
-      if (unmountedRef.current) return;
+      // Capture tanpa crop — null dikirim; useScanner akan run detection satu kali
+      const result = captureFullResolutionFrame(video, null);
       capturedCountRef.current += 1;
       setCapturedCount(capturedCountRef.current);
       onCapture(result.dataUrl, null);
