@@ -69,15 +69,18 @@ export function dismissLowEndBanner(): void {
 export function isLikelyLowEndDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
 
-  // Kurang dari 4 logical cores → low-end
-  const cores = navigator.hardwareConcurrency ?? 4;
-  if (cores < 4) return true;
+  // navigator.deviceMemory hanya ada di browser Chromium (Android). Safari/iOS tidak
+  // melaporkannya dan bisa membatasi hardwareConcurrency, sehingga iPhone high-end
+  // salah terdeteksi low-end. Tanpa deviceMemory, jangan menebak.
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  if (typeof mem !== 'number') return false;
 
   // RAM di bawah 3 GB (deviceMemory adalah 0.25, 0.5, 1, 2, 4, 8 dst)
-  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  if (typeof mem === 'number' && mem < 3) return true;
+  if (mem < 3) return true;
 
-  return false;
+  // Kurang dari 4 logical cores → low-end
+  const cores = navigator.hardwareConcurrency ?? 4;
+  return cores < 4;
 }
 
 /**

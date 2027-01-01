@@ -114,11 +114,10 @@ export default function CameraView({
     activeBackend,
     detectorStatus,
     debugEnabled,
-    capturedCount,
   } = state;
 
   // Total pages including pre-existing pages from document
-  const totalPages = pageCount + capturedCount;
+  const totalPages = pageCount;
 
   const backendBadge =
     activeBackend === 'onnx-webgpu'
@@ -131,7 +130,7 @@ export default function CameraView({
           ? { label: 'OpenCV', cls: 'bg-black/50 text-white/85' }
           : { label: 'OpenCV…', cls: 'bg-black/50 text-white/55' };
 
-  const label = statusLabel(scanState, stableDurationMs, autoCaptureEnabled, capturedCount);
+  const label = statusLabel(scanState, stableDurationMs, autoCaptureEnabled, pageCount);
 
   const isDocDetected = ['detecting', 'stabilizing', 'ready', 'capturing'].includes(scanState);
   const hasAnyDetection = isDocDetected || detectionStatus === 'low-confidence';
