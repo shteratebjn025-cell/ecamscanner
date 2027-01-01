@@ -4,6 +4,7 @@ import { Camera, Upload, FileText, X } from 'lucide-react';
 import AppShell from '@/components/layout/AppShell';
 import DashboardHome from '@/components/dashboard/DashboardHome';
 import CameraView from '@/components/scanner/CameraView';
+import ManualCameraView from '@/components/scanner/ManualCameraView';
 import CropEditor from '@/components/scanner/CropEditor';
 import AutoCropOverlay from '@/components/scanner/AutoCropOverlay';
 import ImageEditor from '@/components/scanner/ImageEditor';
@@ -18,6 +19,13 @@ import { SCAN_EVENT } from '@/components/layout/useScanAction';
 import { pdfFileToImageFiles } from '@/lib/pdf/pdf-to-files';
 import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB, MAX_PAGES } from '@/constants';
 import type { DocumentRecord, OcrLayer, OcrStatus } from '@/types';
+import {
+  getCameraMode,
+  setCameraMode,
+  shouldSuggestManualMode,
+  dismissLowEndBanner,
+} from '@/lib/settings/camera-mode';
+import type { CameraMode } from '@/lib/settings/camera-mode';
 
 export default function ScannerApp() {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -34,6 +42,7 @@ export default function ScannerApp() {
     handleReorderPage,
     handleEditPage,
     handleAddPage,
+    handleAddPageDirect,
     handleBatchApplyFilter,
     handleSaveDocument,
     handleGalleryFiles,
@@ -47,6 +56,17 @@ export default function ScannerApp() {
   const [reopenDoc,     setReopenDoc]     = useState<DocumentRecord | null>(null);
   const [pdfBusy,       setPdfBusy]       = useState<string | null>(null);
   const [localError,    setLocalError]    = useState<string | null>(null);
+  const [cameraMode,    setCameraModeState] = useState<CameraMode>('auto');
+  const [showLowEndBanner, setShowLowEndBanner] = useState(false);
+
+  // Inisialisasi mode kamera dari storage (client-side only)
+  useEffect(() => {
+    setCameraModeState(getCameraMode());
+    // Cek apakah perlu tampilkan saran mode manual
+    if (shouldSuggestManualMode()) {
+      setShowLowEndBanner(true);
+    }
+  }, []);
 
   // Auto-dismiss errors after 4 s
   useEffect(() => {
@@ -154,6 +174,57 @@ export default function ScannerApp() {
           </div>
         </div>
       )}
+      {/* Banner saran mode manual untuk device low-end */}
+      {showLowEndBanner && state.step === 'dashboard' && (
+        <div className="fixed bottom-24 left-4 right-4 z-[50] max-w-md mx-auto">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 shadow-lg">
+            <div className="flex items-start gap-3">
+              <div className="flex-shrink-0 text-amber-500 mt-0.5">
+                <Camera size={20} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-amber-900 font-semibold text-sm">Mode Manual tersedia</p>
+                <p className="text-amber-700 text-xs mt-0.5 leading-relaxed">
+                  Device ini mungkin lebih responsif dengan Mode Manual — tap tombol foto,
+                  lalu sesuaikan sudut dokumen secara manual.
+                </p>
+                <div className="flex gap-2 mt-3">
+                  <button
+                    onClick={() => {
+                      setCameraMode('manual');
+                      setCameraModeState('manual');
+                      dismissLowEndBanner();
+                      setShowLowEndBanner(false);
+                    }}
+                    className="flex-1 bg-amber-600 text-white text-xs font-semibold py-2 px-3 rounded-xl active:bg-amber-700"
+                  >
+                    Aktifkan Mode Manual
+                  </button>
+                  <button
+                    onClick={() => {
+                      dismissLowEndBanner();
+                      setShowLowEndBanner(false);
+                    }}
+                    className="text-amber-600 text-xs font-medium py-2 px-3"
+                  >
+                    Tetap Auto
+                  </button>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  dismissLowEndBanner();
+                  setShowLowEndBanner(false);
+                }}
+                className="flex-shrink-0 text-amber-400 hover:text-amber-600"
+                aria-label="Tutup"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 
@@ -167,15 +238,39 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <CameraView
-          onCapture={(dataUrl, detectedCrop, detectedConfidence) =>
-            handleImageAcquired(dataUrl, detectedCrop, detectedConfidence)}
-          onClose={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
-          onGalleryFallback={() => {
-            setStep('dashboard');
-            setTimeout(() => fileInputRef.current?.click(), 100);
-          }}
-        />
+        {cameraMode === 'manual' ? (
+          <ManualCameraView
+            onCapture={(dataUrl, detectedCrop) =>
+              handleImageAcquired(dataUrl, detectedCrop, undefined, true)}
+            onClose={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
+            onGalleryFallback={() => {
+              setStep('dashboard');
+              setTimeout(() => fileInputRef.current?.click(), 100);
+            }}
+            onSwitchToAuto={() => {
+              setCameraMode('auto');
+              setCameraModeState('auto');
+            }}
+            pageCount={state.pages.length}
+            onFinish={state.pages.length > 0 ? () => setStep('pages') : undefined}
+          />
+        ) : (
+          <CameraView
+            onCapture={(dataUrl, detectedCrop, detectedConfidence) =>
+              handleImageAcquired(dataUrl, detectedCrop, detectedConfidence)}
+            onClose={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
+            onGalleryFallback={() => {
+              setStep('dashboard');
+              setTimeout(() => fileInputRef.current?.click(), 100);
+            }}
+            onSwitchToManual={() => {
+              setCameraMode('manual');
+              setCameraModeState('manual');
+            }}
+            pageCount={state.pages.length}
+            onFinish={state.pages.length > 0 ? () => setStep('pages') : undefined}
+          />
+        )}
       </>
     );
   }
@@ -222,13 +317,15 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <AutoCropOverlay
-          imageDataUrl={state.currentImage}
-          crop={state.currentCrop}
-          confidence={state.currentCropConfidence}
-          onAutoConfirm={handleCropConfirmed}
-          onManualAdjust={() => setStep('crop')}
-        />
+        <div className="step-enter-fade">
+          <AutoCropOverlay
+            imageDataUrl={state.currentImage}
+            crop={state.currentCrop}
+            confidence={state.currentCropConfidence}
+            onAutoConfirm={handleCropConfirmed}
+            onManualAdjust={() => setStep('crop')}
+          />
+        </div>
       </>
     );
   }
@@ -238,12 +335,14 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <CropEditor
-          imageDataUrl={state.currentImage}
-          initialCrop={state.currentCrop}
-          onConfirm={handleCropConfirmed}
-          onBack={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
-        />
+        <div className="step-enter">
+          <CropEditor
+            imageDataUrl={state.currentImage}
+            initialCrop={state.currentCrop}
+            onConfirm={handleCropConfirmed}
+            onBack={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
+          />
+        </div>
       </>
     );
   }
@@ -254,13 +353,15 @@ export default function ScannerApp() {
       <>
         {fileInputEl}
         {globalOverlays}
-        <ImageEditor
-          page={state.pendingPage}
-          pageIndex={isEditing ? state.editingIndex! : state.pages.length}
-          totalPages={isEditing ? state.pages.length : state.pages.length + 1}
-          onSave={handlePageSaved}
-          onBack={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
-        />
+        <div className="step-enter">
+          <ImageEditor
+            page={state.pendingPage}
+            pageIndex={isEditing ? state.editingIndex! : state.pages.length}
+            totalPages={isEditing ? state.pages.length : state.pages.length + 1}
+            onSave={handlePageSaved}
+            onBack={() => setStep(state.pages.length > 0 ? 'pages' : 'dashboard')}
+          />
+        </div>
       </>
     );
   }
@@ -273,6 +374,7 @@ export default function ScannerApp() {
         <PageManager
           pages={state.pages}
           onAddPage={handleAddPage}
+          onAddPageDirect={handleAddPageDirect}
           onDeletePage={handleDeletePage}
           onDuplicatePage={handleDuplicatePage}
           onEditPage={handleEditPage}

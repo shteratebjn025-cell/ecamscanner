@@ -121,6 +121,7 @@ export function useScanner() {
     dataUrl: string,
     detectedCrop?: CropRegion | null,
     detectedConfidence?: number,
+    skipAutoCrop?: boolean,
   ) => {
     setState((s) => ({ ...s, processing: true, processingLabel: 'Mendeteksi dokumen...', currentImage: null, error: null }));
     try {
@@ -171,8 +172,8 @@ export function useScanner() {
       }
 
       // Alur Potong Otomatis (CamScanner-style): quad yakin → animasi snap →
-      // proses perspektif otomatis. Confidence rendah / toggle OFF → CropEditor manual.
-      const autoPath = isAutoCropEnabled() && cropConfidence >= AUTO_CROP_MIN_CONFIDENCE;
+      // proses perspektif otomatis. Confidence rendah / toggle OFF / skipAutoCrop → CropEditor manual.
+      const autoPath = !skipAutoCrop && isAutoCropEnabled() && cropConfidence >= AUTO_CROP_MIN_CONFIDENCE;
       setState((s) => ({
         ...s,
         currentImage: dataUrl,
@@ -286,6 +287,13 @@ export function useScanner() {
     setState((s) => ({ ...s, step: 'scan-source' }));
   }, []);
 
+  /**
+   * Go directly to camera for adding next page (used by PageManager "Scan Lagi" button).
+   * Skips the scan-source selector for faster flow like CamScanner.
+   */
+  const handleAddPageDirect = useCallback(() => {
+    setState((s) => ({ ...s, step: 'camera' }));
+  }, []);
   /**
    * Batch apply filter + enhancement settings to selected pages.
    */
@@ -468,6 +476,7 @@ export function useScanner() {
     handleReorderPage,
     handleEditPage,
     handleAddPage,
+    handleAddPageDirect,
     handleBatchApplyFilter,
     handleSaveDocument,
     handleGalleryFiles,

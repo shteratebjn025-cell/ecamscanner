@@ -55,8 +55,15 @@ export interface RealtimeScannerOptions {
   onError?:   (err: CameraError) => void;
   autoCaptureConfig?: Partial<AutoCaptureConfig>;
   stabilityConfig?:  Partial<StabilityConfig>;
-  /** Detection sampling interval in ms. Default 150. */
+  /** Detection sampling interval in ms. Default 200 (low-end adaptive). */
   detectionIntervalMs?: number;
+  /**
+   * Continuous scan mode (CamScanner-style):
+   * After each capture completes, the scanner automatically resets and
+   * continues searching for the next document without closing the camera.
+   * Default: true.
+   */
+  continuousMode?: boolean;
 }
 
 export interface RealtimeScannerState {
@@ -78,6 +85,8 @@ export interface RealtimeScannerState {
   activeBackend:   ActiveDetectorBackend;
   detectorStatus:  HybridDetectorStatus | null;
   debugEnabled:    boolean;
+  /** Number of pages captured so far in this session (continuous mode badge). */
+  capturedCount:   number;
 }
 
 export interface RealtimeScannerActions {
@@ -89,6 +98,8 @@ export interface RealtimeScannerActions {
   toggleAutoCapture:  (enabled: boolean) => void;
   resetAutoCapture:   () => void;
   toggleDebug:        () => void;
+  /** Reset the captured page count (e.g. when starting a new document). */
+  resetCapturedCount: () => void;
 }
 
 // ─── Debug preview ────────────────────────────────────────────────────────────
@@ -131,6 +142,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     autoCaptureConfig,
     stabilityConfig,
     detectionIntervalMs = 200,
+    continuousMode = true,
   } = options;  // ─── State ────────────────────────────────────────────────────────────────
   const [viewState,       setViewState]       = useState<'loading' | 'active' | 'error'>('loading');
   const [scanState,       setScanState]       = useState<AutoScanState>('initializing');
@@ -178,6 +190,13 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
   const debugEnabledRef  = useRef(false);
   // Latest realtime detection confidence — attached to the capture callback.
   const lastConfidenceRef = useRef(0);
+  // Adaptive interval: slow down detection on slow devices after a slow job.
+  const adaptiveIntervalRef = useRef(detectionIntervalMs);
+  // Pages captured so far (shown on camera button badge in continuous mode).
+  const [capturedCount, setCapturedCount] = useState(0);
+  const capturedCountRef = useRef(0);
+  // Continuous mode ref (readable in RAF loop).
+  const continuousModeRef = useRef(continuousMode);
 
   // ─── Worker init (once) ───────────────────────────────────────────────────
   useEffect(() => {
@@ -217,10 +236,12 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       // Sync canvas size every frame (handles orientation changes / resize)
       syncCanvasSize(overlay, video);
 
-      // ── Run detection at configured interval ────────────────────────────
-      if (shouldDetect(now, lastDetectRef.current, detectionIntervalMs) && !detectionRunning.current) {
+      // ── Run detection at adaptive interval ──────────────────────────────
+      const effectiveInterval = adaptiveIntervalRef.current;
+      if (shouldDetect(now, lastDetectRef.current, effectiveInterval) && !detectionRunning.current) {
         lastDetectRef.current = now;
         detectionRunning.current = true;
+        const detectStart = performance.now();
 
         try {
           // 1. Extract proxy frame
@@ -249,6 +270,15 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
             detResult = await workerBridgeRef.current.detect(freshData, vw, vh);
           } catch {
             detResult = { found: false, confidence: 0, corners: null, status: 'not-found' as const };
+          }
+
+          // Adaptive interval: if detection was slow, back off to reduce jank.
+          // Clamp between base interval and 500ms.
+          const jobMs = performance.now() - detectStart;
+          if (jobMs > effectiveInterval * 1.5) {
+            adaptiveIntervalRef.current = Math.min(500, adaptiveIntervalRef.current + 50);
+          } else if (jobMs < effectiveInterval * 0.6 && adaptiveIntervalRef.current > detectionIntervalMs) {
+            adaptiveIntervalRef.current = Math.max(detectionIntervalMs, adaptiveIntervalRef.current - 25);
           }
 
           if (unmountedRef.current) return; // finally will reset detectionRunning
@@ -319,19 +349,22 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
             setActiveBackend(prev => prev !== detResult.backend ? detResult.backend! : prev);
           }
 
-          // 8. Update React state
+          // 8. Update React state — batch updates to minimize re-renders
           const newScanState = captureCtrlRef.current.currentState;
+          // Only update what changed (reduces re-renders on low-end devices significantly)
           setScanState(prev => prev !== newScanState ? newScanState : prev);
           setDetectionStatus(prev => prev !== status ? status : prev);
           setCorners(validCorners);
-          setConfidence(detResult.confidence);
-          lastConfidenceRef.current = detResult.confidence;
+          // Confidence + quality: only update if meaningfully changed (±0.02)
+          setConfidence(prev => Math.abs(prev - detResult.confidence) > 0.02 ? detResult.confidence : prev);
           setQuality(qual);
+          lastConfidenceRef.current = detResult.confidence;
           if (!isHeld) {
-            setStableFrames(stability.stableFrames);
-            setStableDuration(stability.stableDurationMs);
+            setStableFrames(prev => prev !== stability.stableFrames ? stability.stableFrames : prev);
+            setStableDuration(prev => Math.abs(prev - stability.stableDurationMs) > 50 ? stability.stableDurationMs : prev);
           }
-          setHint(qual.hint || (validCorners ? '' : 'Arahkan kamera ke dokumen'));
+          const newHint = qual.hint || (validCorners ? '' : 'Arahkan kamera ke dokumen');
+          setHint(prev => prev !== newHint ? newHint : prev);
 
           // Worker's CornerSmoother already applies 3–5 frame EMA + jump/miss resets
           const activeOverlayCorners =
@@ -387,13 +420,39 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       const result = captureFullResolutionFrame(video, region);
       captureCtrlRef.current.onCaptureDispatched();
       setScanState('processing');
+      // Increment the per-session page counter
+      capturedCountRef.current += 1;
+      setCapturedCount(capturedCountRef.current);
       onCapture(result.dataUrl, result.cropRegion, lastConfidenceRef.current);
+
+      // Continuous mode: auto-resume scanning after a short delay.
+      // The caller (ScannerApp) handles processing concurrently; we don't
+      // block the camera UI — just reset so the user can scan the next page.
+      if (continuousModeRef.current) {
+        setTimeout(() => {
+          if (unmountedRef.current) return;
+          captureInFlight.current = false;
+          stabilityRef.current.reset();
+          captureCtrlRef.current.reset();
+          workerBridgeRef.current.reset();
+          resetOverlaySmoothing();
+          smoothedCornersRef.current = null;
+          lastCornersRef.current = null;
+          noDetectFrames.current = 0;
+          lastConfidenceRef.current = 0;
+          lastDetectRef.current = 0;
+          setScanState('searching');
+          setDetectionStatus('not-found');
+          setCorners(null);
+        }, 1200); // short pause after capture before resuming detection
+      }
     } catch (err) {
       console.error('[RealtimeScanner] Capture failed:', err);
       captureInFlight.current = false;
       captureCtrlRef.current.reset();
       setScanState('searching');
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onCapture]);
 
   // ─── Open camera ──────────────────────────────────────────────────────────
@@ -419,6 +478,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     noDetectFrames.current = 0;
     captureInFlight.current = false;
     lastConfidenceRef.current = 0;
+    adaptiveIntervalRef.current = detectionIntervalMs;
 
     let result: OpenCameraResult;
     try {
@@ -542,7 +602,14 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
     lastCornersRef.current = null;
     noDetectFrames.current = 0;
     lastConfidenceRef.current = 0;
+    lastDetectRef.current = 0;
+    adaptiveIntervalRef.current = detectionIntervalMs;
     setScanState('searching');
+  }, [detectionIntervalMs]);
+
+  const resetCapturedCount = useCallback(() => {
+    capturedCountRef.current = 0;
+    setCapturedCount(0);
   }, []);
 
   return {
@@ -565,6 +632,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       activeBackend,
       detectorStatus,
       debugEnabled,
+      capturedCount,
     },
     actions: {
       openCamera:        handleOpenCamera,
@@ -575,6 +643,7 @@ export function useRealtimeScanner(options: RealtimeScannerOptions): {
       toggleAutoCapture,
       resetAutoCapture,
       toggleDebug,
+      resetCapturedCount,
     },
   };
 }

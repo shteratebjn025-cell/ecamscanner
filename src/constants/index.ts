@@ -88,8 +88,8 @@ export const AUTO_CROP_MIN_CONFIDENCE = 0.55;
 export const AUTO_CROP_REVIEW_CONFIDENCE = 0.45;
 
 /** Duration of the snap/scan animation before auto-processing continues (ms).
- *  Long enough for the light sweep to be clearly visible before the crop runs. */
-export const AUTO_CROP_ANIM_MS = 1500;
+ *  CamScanner-style: short enough to feel snappy, long enough to see the sweep. */
+export const AUTO_CROP_ANIM_MS = 1000;
 
 /** Max dimension for filter preview thumbnails in FilterSelector */
 export const FILTER_THUMB_DIM = 180;
