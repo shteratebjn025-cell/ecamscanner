@@ -13,8 +13,6 @@ import {
   Sparkles,
   RefreshCw,
   CheckCircle2,
-  Camera,
-  ScanLine,
 } from 'lucide-react';
 import Link from 'next/link';
 import AppShell from '@/components/layout/AppShell';
@@ -40,13 +38,6 @@ import {
   setAutoCropEnabled,
   AUTO_CROP_SETTINGS_EVENT,
 } from '@/lib/settings/auto-crop';
-import {
-  getCameraMode,
-  setCameraMode,
-  isLikelyLowEndDevice,
-  CAMERA_MODE_EVENT,
-  type CameraMode,
-} from '@/lib/settings/camera-mode';
 import { APP_NAME, APP_VERSION } from '@/constants';
 
 export default function SettingsPage() {
@@ -63,10 +54,6 @@ export default function SettingsPage() {
 
   // Auto-crop flow state ("Potong Otomatis")
   const [autoCropOn, setAutoCropOn] = useState(true);
-
-  // Camera mode (auto / manual)
-  const [cameraModeState, setCameraModeState] = useState<CameraMode>('auto');
-  const [isLowEnd, setIsLowEnd] = useState(false);
 
   const supabaseOn = isSupabaseConfigured();
 
@@ -95,8 +82,6 @@ export default function SettingsPage() {
       setModeState(getDetectionMode());
       setDetectorStatus(status);
       setAutoCropOn(isAutoCropEnabled());
-      setCameraModeState(getCameraMode());
-      setIsLowEnd(isLikelyLowEndDevice());
       setCheckingEngine(false);
     }
     load();
@@ -112,16 +97,10 @@ export default function SettingsPage() {
       if (typeof detail?.enabled === 'boolean') setAutoCropOn(detail.enabled);
     };
     window.addEventListener(AUTO_CROP_SETTINGS_EVENT, onAutoCropSync);
-    const onCameraModeSync = (e: Event) => {
-      const detail = (e as CustomEvent<{ mode?: CameraMode }>).detail;
-      if (detail?.mode) setCameraModeState(detail.mode);
-    };
-    window.addEventListener(CAMERA_MODE_EVENT, onCameraModeSync);
     return () => {
       active = false;
       window.removeEventListener(DETECTION_SETTINGS_EVENT, onSettingsSync);
       window.removeEventListener(AUTO_CROP_SETTINGS_EVENT, onAutoCropSync);
-      window.removeEventListener(CAMERA_MODE_EVENT, onCameraModeSync);
     };
   }, []);
 
@@ -396,95 +375,6 @@ export default function SettingsPage() {
                 className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${autoCropOn ? 'translate-x-5' : 'translate-x-0'}`}
               />
             </button>
-          </div>
-        </div>
-
-        {/* Camera mode section */}
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-          <div className="px-4 py-3 border-b border-gray-100">
-            <div className="flex items-center gap-2">
-              <Camera size={16} className="text-gray-600" />
-              <h2 className="font-semibold text-gray-900 text-sm">Mode Kamera</h2>
-              {isLowEnd && (
-                <span className="ml-auto text-[10px] font-semibold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">
-                  Device Low-end Terdeteksi
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="px-4 py-3 space-y-3">
-            <div className="space-y-2" role="radiogroup" aria-label="Pilih mode kamera">
-              {/* Mode Auto */}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={cameraModeState === 'auto'}
-                onClick={() => {
-                  setCameraModeState('auto');
-                  setCameraMode('auto');
-                }}
-                className={`w-full text-left rounded-xl p-3.5 border transition-all flex items-start gap-3 ${
-                  cameraModeState === 'auto'
-                    ? 'border-teal-500 bg-teal-50/60 ring-1 ring-teal-500/30'
-                    : 'border-gray-200 hover:border-gray-300 bg-white'
-                }`}
-              >
-                <div className={`mt-0.5 p-2 rounded-lg ${
-                  cameraModeState === 'auto' ? 'bg-teal-600 text-white' : 'bg-gray-100 text-gray-500'
-                }`}>
-                  <ScanLine size={16} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-gray-900">Auto (Realtime)</span>
-                    {cameraModeState === 'auto' && (
-                      <CheckCircle2 size={16} className="text-teal-600 flex-shrink-0" />
-                    )}
-                  </div>
-                  <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
-                    Deteksi dokumen berjalan terus saat kamera aktif. Saat sudut terkunci, foto diambil dan dipotong otomatis. Membutuhkan CPU lebih tinggi.
-                  </p>
-                </div>
-              </button>
-
-              {/* Mode Manual */}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={cameraModeState === 'manual'}
-                onClick={() => {
-                  setCameraModeState('manual');
-                  setCameraMode('manual');
-                }}
-                className={`w-full text-left rounded-xl p-3.5 border transition-all flex items-start gap-3 ${
-                  cameraModeState === 'manual'
-                    ? 'border-teal-500 bg-teal-50/60 ring-1 ring-teal-500/30'
-                    : 'border-gray-200 hover:border-gray-300 bg-white'
-                }`}
-              >
-                <div className={`mt-0.5 p-2 rounded-lg ${
-                  cameraModeState === 'manual' ? 'bg-teal-600 text-white' : 'bg-gray-100 text-gray-500'
-                }`}>
-                  <Camera size={16} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-gray-900">Manual (Hemat Daya)</span>
-                    {cameraModeState === 'manual' && (
-                      <CheckCircle2 size={16} className="text-teal-600 flex-shrink-0" />
-                    )}
-                  </div>
-                  <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
-                    Tanpa detection loop — hanya video preview. Tap tombol untuk foto, lalu sesuaikan sudut dokumen secara manual sebelum diproses. Cocok untuk device dengan spesifikasi rendah.
-                  </p>
-                </div>
-              </button>
-            </div>
-            {isLowEnd && cameraModeState === 'auto' && (
-              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2 leading-relaxed">
-                ⚡ Device ini terdeteksi memiliki spesifikasi rendah. Mode Manual mungkin memberikan pengalaman yang lebih lancar.
-              </p>
-            )}
           </div>
         </div>
 

@@ -29,7 +29,6 @@ import { FILTER_LABELS } from '@/constants';
 interface PageManagerProps {
   pages: ScannedPage[];
   onAddPage: () => void;
-  onAddPageDirect?: () => void;  // skips scan-source, goes directly to camera
   onDeletePage: (index: number) => void;
   onDuplicatePage: (index: number) => void;
   onEditPage: (index: number) => void;
@@ -176,7 +175,6 @@ function SortablePageCard({
 export default function PageManager({
   pages,
   onAddPage,
-  onAddPageDirect,
   onDeletePage,
   onDuplicatePage,
   onEditPage,
@@ -355,8 +353,7 @@ export default function PageManager({
           </Button>
         ) : (
           <>
-            {/* Primary: go directly to camera (CamScanner-style quick add) */}
-            <Button variant="outline" size="lg" className="w-full" onClick={onAddPageDirect ?? onAddPage}>
+            <Button variant="outline" size="lg" className="w-full" onClick={onAddPage}>
               <Plus size={18} />
               Tambah Halaman
             </Button>

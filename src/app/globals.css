@@ -183,92 +183,44 @@ html { scroll-behavior: smooth; }
 
 /* ─── Auto-crop snap overlay (Potong Otomatis) ────────────────────────────── */
 @keyframes autoscanDraw {
-  from { stroke-dashoffset: 1; opacity: 0; }
-  15%  { opacity: 1; }
-  to   { stroke-dashoffset: 0; opacity: 1; }
+  from { stroke-dashoffset: 1; }
+  to   { stroke-dashoffset: 0; }
 }
 .autoscan-quad {
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
-  animation: autoscanDraw 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards,
-             autoscanPulse 1.4s ease-in-out 0.35s infinite;
-  filter: drop-shadow(0 0 5px rgb(20 184 166 / 0.7));
+  animation: autoscanDraw 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards, autoscanPulse 1.2s ease-in-out 0.4s infinite;
+  filter: drop-shadow(0 0 6px rgb(20 184 166 / 0.65));
 }
 @keyframes autoscanPulse {
-  0%, 100% { stroke-opacity: 1; }
-  50%      { stroke-opacity: 0.65; }
+  0%, 100% { stroke-width: 0.7; }
+  50%      { stroke-width: 1.1; }
 }
-
-/* Sapuan cahaya — vertikal, smooth, mirip CamScanner */
-@keyframes autoscanSweepV {
-  0%   { transform: translateY(0%);   opacity: 0; }
-  8%   { opacity: 1; }
-  92%  { opacity: 1; }
-  100% { transform: translateY(100%); opacity: 0; }
+/* Sapuan cahaya: diperlambat agar jelas terlihat sebelum proses otomatis berjalan */
+@keyframes autoscanSweep {
+  from { transform: translateY(0); }
+  to   { transform: translateY(105); }
 }
 .autoscan-beam {
-  animation: autoscanSweepV 0.9s cubic-bezier(0.37, 0, 0.63, 1) 0.1s 1 forwards;
+  animation: autoscanSweep 1.15s cubic-bezier(0.45, 0, 0.55, 1) 0.2s 1 forwards;
 }
 .autoscan-beam-line {
-  animation: autoscanSweepV 0.9s cubic-bezier(0.37, 0, 0.63, 1) 0.1s 1 forwards;
+  animation: autoscanSweep 1.15s cubic-bezier(0.45, 0, 0.55, 1) 0.2s 1 forwards;
 }
-
 @keyframes autoscanPop {
-  0%   { opacity: 0; transform: scale(0.1); }
-  65%  { opacity: 1; transform: scale(1.4); }
+  0%   { opacity: 0; transform: scale(0.2); }
+  70%  { opacity: 1; transform: scale(1.3); }
   100% { opacity: 1; transform: scale(1); }
 }
 .autoscan-dot {
   transform-box: fill-box;
   transform-origin: center;
-  animation: autoscanPop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1) 0.18s both;
+  animation: autoscanPop 0.3s ease-out 0.2s both;
 }
-
-/* Camera shutter flash (instantaneous white flash) */
-@keyframes shutterFlash {
-  0%   { opacity: 1; }
-  100% { opacity: 0; }
-}
-.animate-shutter-flash {
-  animation: shutterFlash 0.18s ease-out forwards;
-  pointer-events: none;
-}
-
-/* Fade-up for status header text */
-@keyframes fadeUp {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-.animate-fade-up {
-  animation: fadeUp 0.22s ease-out both;
-}
-
-/* Slow ping for capture button ready state */
-@keyframes pingSlow {
-  0%   { transform: scale(1);    opacity: 0.6; }
-  80%  { transform: scale(1.35); opacity: 0; }
-  100% { transform: scale(1.35); opacity: 0; }
-}
-.animate-ping-slow {
-  animation: pingSlow 1.6s ease-out infinite;
-}
-
-/* Camera processing brief flash overlay */
-@keyframes cameraFlash {
-  0%   { background: rgba(255,255,255,0.3); }
-  100% { background: rgba(255,255,255,0); }
-}
-.animate-camera-flash {
-  animation: cameraFlash 0.25s ease-out forwards;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .autoscan-quad, .autoscan-beam, .autoscan-beam-line, .autoscan-dot { animation: none; }
-  .autoscan-quad { stroke-dashoffset: 0; opacity: 1; }
-  .autoscan-dot  { opacity: 1; }
-  .animate-shutter-flash, .animate-fade-up, .animate-ping-slow, .animate-camera-flash { animation: none; }
-  .animate-shutter-flash { opacity: 0; }
-  .animate-fade-up { opacity: 1; }
+  .autoscan-quad { stroke-dashoffset: 0; }
+  .autoscan-dot { opacity: 1; }
 }
 
 /* ─── App shell background: grid tipis seperti landing ───────────────────── */
@@ -278,29 +230,4 @@ html { scroll-behavior: smooth; }
   background-image:
     linear-gradient(to right, rgb(226 232 240 / 0.45) 1px, transparent 1px),
     linear-gradient(to bottom, rgb(226 232 240 / 0.45) 1px, transparent 1px);
-}
-
-/* ─── Scanner step transitions ───────────────────────────────────────────── */
-@keyframes slideUp {
-  from { opacity: 0; transform: translateY(28px) scale(0.99); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
-}
-@keyframes slideDown {
-  from { opacity: 0; transform: translateY(-20px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
-.step-enter {
-  animation: slideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.step-enter-fade {
-  animation: fadeIn 0.18s ease-out both;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .step-enter, .step-enter-fade { animation: none; }
 }
